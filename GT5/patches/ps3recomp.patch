@@ -80809,7 +80809,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      }
      if (!ea || ea == 0xFFFFFFFFu ||
          (uint64_t)ea + min_bytes > 0x100000000ull) return nullptr;
-@@ -446,8 +569,135 @@
+@@ -446,8 +569,144 @@
  
  extern "C" const char* cellGame_get_title(void);   /* PARAM.SFO TITLE, for the caption */
  
@@ -80870,6 +80870,15 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
 +        sum = 0; n = 0; t_last = c.QuadPart;
 +    }
 +}
++/* A build made with -fprofile-generate (a profile-guided build's first stage) writes its counts in
++ * an atexit handler, which _exit and TerminateProcess skip: write them first. A weak reference, so
++ * any other build links without the profile runtime and this does nothing. */
++#if defined(__clang__) && !defined(_WIN32)
++extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
++static void ps3_profile_flush(void) { if (__llvm_profile_write_file) __llvm_profile_write_file(); }
++#else
++static void ps3_profile_flush(void) {}
++#endif
 +
 +#include "ps3emu/thread_name.h"   /* ps3_thread_on_fast_cores */
 +
@@ -80945,7 +80954,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      /* Window caption: $PS3_TITLE wins, else the TITLE field PARAM.SFO already
       * gave cellGame, else a neutral name. It used to fall back to a specific
       * other title, so every port announced itself as that game. */
-@@ -461,21 +711,43 @@
+@@ -461,21 +720,43 @@
       * backbuffer when its clip EQUALS the backend size, so a title that renders
       * into something other than 1280x720 must say so: RSX_W / RSX_H. */
      uint32_t rsx_w = 1280, rsx_h = 720;
@@ -80992,7 +81001,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
          rsx_ok = (rsx_backend_init(rsx_w, rsx_h, _title) == 0);
      }
      fprintf(stderr, "[rsx] backend init %s\n", rsx_ok ? "OK -- window open" : "FAILED");
-@@ -485,7 +757,24 @@
+@@ -485,7 +766,24 @@
       * window DXGI Present throttles hard, which previously stalled these ticks and
       * paced the game's main loop to ~0.5fps. Drive the ticks off REAL elapsed time
       * and catch up in a bounded burst so present latency never slows the game. */
@@ -81018,7 +81027,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      for (;;) {
          /* Was Sleep(4). The FIFO kick event existed, was signalled on a dry
           * fence queue, and had no waiter -- so a guest starved for `get` or a
-@@ -494,9 +783,10 @@
+@@ -494,9 +792,10 @@
           * does. */
          cellGcm_fifo_kick_wait(4);
          ULONGLONG now = GetTickCount64();
@@ -81031,7 +81040,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
              cellGcmTickFlip();
              /* Present a pending flip BEFORE draining further: the flip fires
               * at a get==put frame boundary (guest thread), so the batch held
-@@ -505,8 +795,8 @@
+@@ -505,8 +804,8 @@
               * writes and showed empty or mixed batches. */
              {
                  if (rsx_ok && cellGcm_take_flip_pending()) {
@@ -81042,7 +81051,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
                  }
              }
              /* Drain the game's GCM FIFO every tick -- this writes the RSX sync-fence
-@@ -514,32 +804,68 @@
+@@ -514,32 +813,69 @@
               * Doing it here (not after present) keeps those fences advancing at 60Hz
               * even when present() throttles on a hidden/occluded window. */
              if (rsx_ok) cellGcm_rsx_process_fifo();
@@ -81101,6 +81110,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
 +            if (pump_rc != 0) {
 +                fprintf(stderr, "[rsx] window closed, exiting\n");
 +                fflush(stderr); fflush(stdout);
++                ps3_profile_flush();   /* a profile-recording build: before the exit skips atexit */
 +#ifdef _WIN32
 +                /* [win] cleanly: the pads' motors off, a save in flight let finish, every open file
 +                 * flushed (PS3_EXIT_CLEAN=0: at once, as before). The window's own quit
@@ -81120,7 +81130,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
                  static ULONGLONG s_win=0; static int s_pf=0, s_pres=0; static ULONGLONG s_presms=0;
                  s_pf += fired; s_pres++;
                  ULONGLONG t0=GetTickCount64(); rsx_present_frame(); ULONGLONG t1=GetTickCount64();
-@@ -557,9 +883,9 @@
+@@ -557,9 +893,9 @@
                   * flash a partial frame (clear + a few draws). Before the
                   * first flip present freely so the window isn't stuck white
                   * during boot. */
@@ -81132,7 +81142,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
                      last_flip = fc;
                  } else if (fc == 0) {
                      rsx_backend_present();
-@@ -601,6 +927,8 @@
+@@ -601,6 +937,8 @@
  
  extern "C" const char* g_hle_inflight[];   /* ppu_hle.cpp; 64 entries */
  extern "C" void ppu_report_guest_lrs(void); /* ppu_loader.cpp */
@@ -81141,7 +81151,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  
  static void dump_threads(const char* label, HMODULE self)
  {
-@@ -934,45 +1262,45 @@
+@@ -934,45 +1272,45 @@
              dump_threads("console", self);
          } else if (!strcmp(verb, "find32") && sscanf(cmd, "%*s %x", &a) == 1) {
              /* find32 <hex>: every aligned big-endian u32 equal to <hex> in committed
@@ -81216,7 +81226,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
          } else if (!strcmp(verb, "prof") && sscanf(cmd, "%*s %u %u", &a, &b) >= 1) {
              dbg_prof((DWORD)a, b ? b : 5);
          } else if (!strcmp(verb, "hle")) {
-@@ -1006,6 +1334,108 @@
+@@ -1006,6 +1344,108 @@
      return 0;
  }
  
@@ -81325,7 +81335,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  static DWORD WINAPI hang_watchdog(LPVOID)
  {
      HMODULE self = NULL;
-@@ -1023,6 +1453,68 @@
+@@ -1023,6 +1463,68 @@
      snprintf(lbl, sizeof lbl, "%ds sample", t1); dump_threads(lbl, self);
      Sleep((DWORD)(t2 - t1) * 1000);
      snprintf(lbl, sizeof lbl, "%ds sample", t2); dump_threads(lbl, self);
@@ -81394,7 +81404,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      return 0;
  }
  #endif
-@@ -1085,12 +1577,50 @@
+@@ -1085,12 +1587,50 @@
  
  int main(int argc, char** argv)
  {
@@ -81445,7 +81455,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
          const char** flag = !strncmp(a, "--username", 10) ? &username
                            : !strncmp(a, "--psnr", 6)      ? &psnr : NULL;
          if (!flag) { if (!elf) elf = a; continue; }
-@@ -1098,17 +1628,55 @@
+@@ -1098,17 +1638,55 @@
          if (eq) *flag = eq + 1;
          else if (i + 1 < argc) *flag = argv[++i];
      }
@@ -81502,7 +81512,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      SetUnhandledExceptionFilter(ydkj_crash_filter);
      AddVectoredExceptionHandler(0 /*last*/, [](EXCEPTION_POINTERS* ep)->LONG{
          if (ep->ExceptionRecord->ExceptionCode == 0xC00000FDu /*STACK_OVERFLOW*/) {
-@@ -1121,6 +1689,15 @@
+@@ -1121,6 +1699,15 @@
      { ULONG g=256*1024; SetThreadStackGuarantee(&g); }  /* reserve stack so the SO handler can run */
      signal(SIGABRT, ydkj_abort_handler);
      setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: don't lose prints on kill */
@@ -81518,7 +81528,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  #endif
  
      /* Flat VM: one host buffer, guest addr -> vm_base + addr. This maps the
-@@ -1136,8 +1713,24 @@
+@@ -1136,8 +1723,24 @@
      /* Reserve the full 4 GB guest space; pages commit on first touch via the VEH. */
      AddVectoredExceptionHandler(1, guard_report_veh);  /* diagnose 0x80000001 silent deaths */
      AddVectoredExceptionHandler(1, vm_commit_veh);
@@ -81544,7 +81554,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  #else
      vm_base = (uint8_t*)calloc(1, 0xE0000000u);
      ppu_vm_size = 0xE0000000u;
-@@ -1146,6 +1739,27 @@
+@@ -1146,6 +1749,27 @@
  
      uint32_t entry = ppu_load_elf(elf);
      if (!entry) { printf("load failed\n"); return 1; }
