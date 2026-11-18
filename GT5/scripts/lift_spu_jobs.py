@@ -131,6 +131,24 @@ def name_jobs(jobs):
     return out
 
 
+# Images with hand-written native functions (src/native/natives.txt) are used only when their lifted
+# file is byte-for-byte the one those were written against (its lift-sha1). Such an image is lifted
+# as it was then: without the lifter's newer output changes, which would otherwise turn its natives off.
+OLD_LIFT_FINDER = ["--duff-span-always"]
+OLD_LIFT_LIFTER = ["--no-pcget-direct", "--no-inline-wrch"]
+
+
+def native_images():
+    f = ROOT / "src" / "native" / "natives.txt"
+    if not f.exists():
+        return set()
+    return {p[0] for p in (l.split() for l in f.read_text(encoding="utf-8").splitlines())
+            if len(p) >= 3 and p[1] == "lift-sha1"}
+
+
+NATIVE_IMAGES = native_images()
+
+
 def run(*args):
     r = subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True, cwd=ROOT)
     if r.returncode:
@@ -144,14 +162,16 @@ def lift(blob, fp):
     outdir = OUT / f"j{fp[:8]}"
     outdir.mkdir(parents=True, exist_ok=True)
     funcs = OUT / f"j{fp[:8]}_funcs.json"
-    out = run(TOOLS / "find_spu_functions.py", "--raw", "--base", hex(base), "--out", funcs, blob)
+    old = f"j{fp[:8]}" in NATIVE_IMAGES
+    out = run(TOOLS / "find_spu_functions.py", "--raw", "--base", hex(base), "--out", funcs, blob,
+              *(OLD_LIFT_FINDER if old else []))
     m = re.search(r"Detected ([\d,]+) function", out)
     # The Wws job manager (the policy module) opens its interrupt window the same way (`ila $rX, next ;
     # bie $rX`, then `bid` to the next), between functions: those become direct tail calls (PM_OPTS). The
     # SPURS jobs are left as they were.
     run(TOOLS / "spu_lifter.py", blob, "--base", hex(base), "--functions", funcs,
         "--symbol-prefix", f"gt5_j{fp[:8]}", "--output", outdir, "--source-name", "spu_recomp.c", *ANY_OPTS,
-        *(PM_OPTS if fp in PM_BASE else []), *static_entries(f"j{fp[:8]}"))
+        *(PM_OPTS if fp in PM_BASE else []), *static_entries(f"j{fp[:8]}"), *(OLD_LIFT_LIFTER if old else []))
     return int(m.group(1).replace(",", "")) if m else 0
 
 
@@ -181,12 +201,13 @@ def lift_wws(job):
     outdir = OUT / name
     outdir.mkdir(parents=True, exist_ok=True)
     funcs = OUT / f"{name}_funcs.json"
+    old = name in NATIVE_IMAGES
     out = run(TOOLS / "find_spu_functions.py", "--raw", "--base", hex(WWS_BASE), "--entry", hex(WWS_BASE + entry),
-              "--out", funcs, path)
+              "--out", funcs, path, *(OLD_LIFT_FINDER if old else []))
     m = re.search(r"Detected ([\d,]+) function", out)
     run(TOOLS / "spu_lifter.py", path, "--base", hex(WWS_BASE), "--functions", funcs, "--code-end", hex(WWS_BASE + code),
         "--return-entries", "--merge-chunks", "--symbol-prefix", f"gt5_{name}", "--output", outdir, "--source-name", "spu_recomp.c", *ANY_OPTS,
-        *LIFT_OPTS, *native_opts(name), *static_entries(name, blob))
+        *LIFT_OPTS, *native_opts(name), *static_entries(name, blob), *(OLD_LIFT_LIFTER if old else []))
     return int(m.group(1).replace(",", "")) if m else 0
 
 
