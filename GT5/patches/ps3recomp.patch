@@ -27250,7 +27250,21 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
  from dataclasses import dataclass, field
  
  sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-@@ -338,7 +340,107 @@
+@@ -181,6 +183,13 @@
+     if m:
+         return m.group(1)
+     return "0"
++
++
++# wrch channels whose write only sets an spu_context field (spu_wrch's short switch, or the inline
++# copy of it in spu_helpers.h, SPU_CH_INLINE). Channel numbers as _chan returns them when the
++# disassembler printed no name.
++_WRCH_PARAM = {"MFC_LSA", "16", "MFC_EAH", "17", "MFC_EAL", "18", "MFC_Size", "19",
++               "MFC_TagID", "20", "MFC_WrTagMask", "22"}
+ 
+ 
+ def _chan(token: str) -> str:
+@@ -338,7 +347,107 @@
      return jumps
  
  
@@ -27359,7 +27373,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
      """Group contiguous chunks into function-sized runs for --merge-chunks.
  
      find_spu_functions starts a new "function" at every branch target, so a real
-@@ -349,30 +451,113 @@
+@@ -349,30 +458,113 @@
      it, up to the next such start or the size cap. Returns {group_start: end}.
      Chunks inside a group are still lifted on their own as well (callers keep
      lifting every bound), so an indirect branch or a cross-function branch into
@@ -27490,7 +27504,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
  
  
  def compute_link_returns(insns, bounds) -> set:
-@@ -494,6 +679,849 @@
+@@ -494,6 +686,849 @@
  
  
  
@@ -28340,7 +28354,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
  # lv2 stop-and-signal syscalls that resume at the next instruction (the same
  # set as find_spu_functions.LV2_RESUMING_STOPS, which decides function extents).
  LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
-@@ -529,11 +1557,256 @@
+@@ -529,11 +1564,257 @@
          # compute_link_returns(). Emitted as `return;` so they compose with the
          # brsl->C-call nesting instead of branching to an unregistered PC.
          self.link_return: set = set()
@@ -28348,6 +28362,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
 +        # starts a cross-function one may tail-call (set by main()).
 +        self.pcget_bi: dict = {}
 +        self.func_starts: set = set()
++        self.inline_wrch = False          # parameter channel writes without the register stores (main())
 +        # Register locals (on from the command line unless --no-reg-locals; off for
 +        # callers that build the class themselves): each function keeps the SPU
 +        # registers it touches in C locals and the local-store base in `_ls`, and
@@ -28598,7 +28613,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
                                start_addr=start, end_addr=end)
  
          internal: set[int] = set()
-@@ -543,6 +1816,15 @@
+@@ -543,6 +1824,15 @@
              tgt = self._branch_target(insn)
              if tgt is not None and start <= tgt < end:
                  internal.add(tgt)
@@ -28614,7 +28629,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
  
          # Chunks merged into this function (--merge-chunks) are otherwise entered
          # through the drain loop, which delivers a pending SPU interrupt before
-@@ -550,6 +1832,7 @@
+@@ -550,6 +1840,7 @@
          # for its interrupt handler (DMA-list stall-and-notify) never wakes. So
          # each merged chunk entry hands back to the drain when one is pending.
          merged_starts = {a for a in getattr(self, "func_starts", ()) if start < a < end}
@@ -28622,7 +28637,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
          last_insn = None
          for insn in insns:
              if insn.addr < start or insn.addr >= end:
-@@ -558,8 +1841,8 @@
+@@ -558,8 +1849,8 @@
                  func.body_lines.append(f"loc_{insn.addr:08X}:")
              if insn.addr in merged_starts:
                  func.body_lines.append(
@@ -28633,7 +28648,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
                      f"{self.prefix}spu_func_{insn.addr:08X}; return; }}")
              c = self._translate(insn, func)
              if c:
-@@ -583,7 +1866,7 @@
+@@ -583,7 +1874,7 @@
                           and (last_insn.raw & 0x3FFF) in LV2_RESUMING_STOPS))
                  and end in getattr(self, "func_starts", set())):
              func.body_lines.append(
@@ -28642,7 +28657,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
  
          # Infinite no-op self-loop (the SPU `br .` halt idiom): a function whose
          # whole body is nops + an unconditional branch back into itself does
-@@ -603,8 +1886,200 @@
+@@ -603,8 +1894,200 @@
                      "    spu_halt(ctx); return;",
                  ]
  
@@ -28844,7 +28859,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
  
      @staticmethod
      def _branch_target(insn: SPUInstruction):
-@@ -648,6 +2123,15 @@
+@@ -648,6 +2131,15 @@
          def ra(): return _reg(ops[1])
          def rb(): return _reg(ops[2])
          def g(i): return f"ctx->gpr[{i}]"
@@ -28860,7 +28875,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
  
          # ---- nop / sync / stop ----
          if mn in ("nop", "lnop"):
-@@ -670,10 +2154,10 @@
+@@ -670,10 +2162,10 @@
                  # lv2 services these and resumes at the next instruction (the
                  # reply is read from the inbound mailbox right after the stop).
                  # spu_stop puts the context back to RUNNING when it serviced it.
@@ -28874,7 +28889,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
                      f"ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); return;")
  
          # ---- immediate loaders ----
-@@ -714,14 +2198,14 @@
+@@ -714,14 +2206,14 @@
                  cond = f"(int32_t){pw(ra())} > (int32_t){pw(rb())}"
              else:  # hlgt
                  cond = f"{pw(ra())} > {pw(rb())}"
@@ -28891,7 +28906,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
                      "ctx->status = SPU_STATUS_STOPPED_BY_STOP; spu_stop(ctx); return;")
  
          # ---- integer arithmetic (register) ----
-@@ -857,33 +2341,64 @@
+@@ -857,33 +2349,71 @@
              return f"{g(rt())} = spu_{mn}({g(ra())}, {g(rb())}, {g(rt())});"
  
          # ---- quadword loads / stores ----
@@ -28961,11 +28976,18 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
          if mn == "wrch":
              # operands: channel, $rt
 -            return f"spu_wrch(ctx, {_chan(ops[0])}, {g(_reg(ops[1]))});"
-+            return f"{SY}spu_wrch(ctx, {_chan(ops[0])}, {g(_reg(ops[1]))});"
++            ch = _chan(ops[0])
++            # An MFC parameter write only sets a context field, and with SPU_CH_INLINE the lifted
++            # job makes that store itself (spu_wrch_inl): the registers need not be stored first.
++            # With a channel diagnostic on it is the call, which then sees the registers as they
++            # were at the last call; none of the parameter channels' diagnostics look at them.
++            if self.inline_wrch and ch in _WRCH_PARAM:
++                return f"spu_wrch(ctx, {ch}, {g(_reg(ops[1]))});"
++            return f"{SY}spu_wrch(ctx, {ch}, {g(_reg(ops[1]))});"
  
          # ---- branches ----
          if mn in ("br", "bra"):
-@@ -893,7 +2408,7 @@
+@@ -893,7 +2423,7 @@
              # `goto loc_self` busy-spins the host thread forever; stop the SPU
              # instead (same halt path the lifter emits for a `stop` instruction).
              if tgt == addr:
@@ -28974,7 +28996,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
              return self._uncond_branch(tgt, func)
          if mn in ("brsl", "brasl"):
              # The disassembler drops the link register from brsl operands, so
-@@ -910,7 +2425,7 @@
+@@ -910,7 +2440,7 @@
              # boot in cri_audio_00023C58). Set the link, then stop the SPU (same
              # halt path the lifter emits for a `stop` instruction).
              if tgt == addr:
@@ -28983,7 +29005,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
              # PC-GETTER IDIOM: `brsl rX, .+4` (target == next instruction) just
              # loads PC+4 into rX for PC-relative addressing / computed jump tables;
              # it is NOT a real call. Emitting a host call here imbalances the C
-@@ -927,9 +2442,9 @@
+@@ -927,9 +2457,9 @@
                  # `bi $r0` returns via host return) + SPU_DRAIN (drains the
                  # callee's own tail-chains so they don't grow the caller frame)
                  # + image save/restore (adopt-on-serve cannot leak upward).
@@ -28996,7 +29018,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
              return f"{link} /* TODO spu: brsl unresolved target */;"
          if mn in _COND_BR:
              tgt = self._branch_target(insn)
-@@ -943,7 +2458,7 @@
+@@ -943,7 +2473,7 @@
              # Cross-function conditional branch = conditional tail: a direct
              # tail call when the drain has nothing to do on this step, else
              # the trampoline and unwind (SPU_DIRECT, spu_context.h).
@@ -29005,7 +29027,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
                      f"{self.prefix}spu_func_{tgt:08X}); }}")
          # Interrupt enable/disable bits on the bi family (bie/bid, irete/iretd,
          # bisle(d)...): bit 0x40000 = E (enable), 0x80000 = D (disable), taking
-@@ -955,6 +2470,11 @@
+@@ -955,6 +2485,11 @@
          # For bi/bisl the disassembler emits only "$rA" (ops[0] = target reg).
          if mn in ("bi",):
              tgt_reg = _reg(ops[0])
@@ -29017,7 +29039,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
              # SPU ABI: $r0 is the link register. `bi $r0` is the standard
              # function return — translate to a host return so call/return
              # discipline matches the C function nesting from brsl. EXCEPTION:
-@@ -969,14 +2489,22 @@
+@@ -969,14 +2504,22 @@
                  # publish THAT register as the return PC: SPU_RET publishes r0,
                  # and spu_drain_call restarts dispatch when pc != return_pc.
                  if tgt_reg != "0":
@@ -29044,7 +29066,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
                      "g_spu_trampoline_fn = spu_indirect_branch; return;")
          if mn in ("bisl",):
              # `bisl rt, ra`: rt = link, ra = TARGET. The disassembler emits BOTH
-@@ -992,10 +2520,10 @@
+@@ -992,10 +2535,10 @@
              # here and its `bi $r0` returns via host return.
              # read the target BEFORE writing the link: rt may be the same register as ra
              return (f"{{ uint32_t _tg = {g(tgt_reg)}._u32[0]; {g(link_rt)} = spu_link(0x{(addr + 4) & 0x3FFFC:X}); "
@@ -29057,7 +29079,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
          # bisled: set link, branch to RA only if an external event is pending.
          if mn in ("bisled",):
              link_rt = insn.raw & 0x7F            # rt = link
-@@ -1003,7 +2531,7 @@
+@@ -1003,7 +2546,7 @@
              # read the target before writing the link: rt may alias ra
              return (f"{{ uint32_t _tg = {g(tgt_reg)}._u32[0]; {g(link_rt)} = spu_link(0x{(addr + 4) & 0x3FFFC:X}); "
                      f"if ((ctx->event_status & ctx->event_mask) != 0) {{ "
@@ -29066,7 +29088,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
                      f"g_spu_trampoline_fn = spu_indirect_branch; return; }} }}")
          # biz/binz/bihz/bihnz: ops[0] = condition reg, ops[1] = target reg.
          if mn in ("biz", "binz", "bihz", "bihnz"):
-@@ -1017,9 +2545,9 @@
+@@ -1017,9 +2560,9 @@
              if (tgt_reg == "0" and addr not in self.bi_r0_jump) \
                      or addr in self.link_return:
                  if tgt_reg != "0":
@@ -29079,7 +29101,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
                      f"g_spu_trampoline_fn = spu_indirect_branch; return; }}")
  
          # hint-for-branch: pure performance hint, safe to drop
-@@ -1035,6 +2563,13 @@
+@@ -1035,6 +2578,13 @@
                  f'spu_unsupported(0x{insn.addr:X}, "{mn}");')
  
      # ------------------------------------------------------------------ #
@@ -29093,7 +29115,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
      def _cond(self, mn: str, reg: str) -> str:
          """Condition expression on preferred slot for conditional branches."""
          word = f"ctx->gpr[{reg}]._u32[0]"
-@@ -1057,17 +2592,37 @@
+@@ -1057,17 +2607,37 @@
          # drain has nothing to do on this step, else hand the target to the
          # trampoline and unwind so the enclosing SPU_DRAIN re-enters (no
          # host-stack growth either way; SPU_DIRECT, spu_context.h).
@@ -29132,7 +29154,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
          lines.append("")
          lines.append("/* Runtime glue (runtime/spu/spu_channels.c) */")
          lines.append("void spu_register_function(uint32_t addr, void (*fn)(spu_context*));")
-@@ -1077,14 +2632,104 @@
+@@ -1077,14 +2647,104 @@
          lines.append("")
          return "\n".join(lines)
  
@@ -29239,7 +29261,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
              lines.append("")
  
          # Stubs for cross-function branch/call targets the function-boundary
-@@ -1100,10 +2745,14 @@
+@@ -1100,10 +2760,14 @@
              lines.append(" * function detector did not seed (typically conditional")
              lines.append(" * branches that escape a function's range). */")
              for t in externs:
@@ -29255,7 +29277,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
              lines.append("")
  
          lines.append("/* Function table */")
-@@ -1159,6 +2808,15 @@
+@@ -1159,6 +2823,15 @@
                          "0x10F8,0x808) to add as boundaries -- for indirect-branch "
                          "targets that --auto-functions can't detect statically. "
                          "Splits the containing auto-detected function at each addr.")
@@ -29271,13 +29293,16 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
      p.add_argument("--return-entries", action="store_true",
                     help="Also make the return address of every call (brsl, "
                          "brasl, bisl, bisled) an entry point. Code that is "
-@@ -1188,6 +2846,85 @@
+@@ -1188,6 +2861,88 @@
                          "changes speed, not which code can be reached.")
      p.add_argument("--max-group-insns", type=int, default=4000,
                     help="Cap on instructions per merged group (keeps clang fast).")
 +    p.add_argument("--no-loop-head-loads", action="store_true",
 +                   help="With register locals, a loop head holds only the registers held on every "
 +                        "way in (the old output) instead of every register its loop uses.")
++    p.add_argument("--no-inline-wrch", action="store_true",
++                   help="Store the registers before every write to an MFC parameter channel (LSA, "
++                        "EAH, EAL, Size, TagID, WrTagMask), as before, instead of only before the others.")
 +    p.add_argument("--no-pcget-direct", action="store_true",
 +                   help="Lift `brsl $rX,.+4; ai $rX,$rX,K; bi $rX` through the indirect-branch "
 +                        "dispatcher as before, instead of as a direct branch to link+K.")
@@ -29357,7 +29382,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
      p.add_argument("--force-indirect", default="",
                     help="Comma-separated `bi $rN` addresses to emit as GENERIC "
                          "indirect dispatch, overriding the link-register-return "
-@@ -1260,6 +2997,30 @@
+@@ -1260,6 +3015,30 @@
                           % (len(rets), len(bounds), len(by_start)))
          bounds = sorted(by_start.items())
  
@@ -29388,7 +29413,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
      # Add extra function entry points (indirect-branch targets auto-detect misses)
      # by splitting whichever bound contains each address.
      if args.extra_funcs:
-@@ -1311,12 +3072,30 @@
+@@ -1311,12 +3090,31 @@
      insns = disassemble_spu(data, base)
  
      lifter = SPULifter(trace=args.trace, prefix=args.symbol_prefix)
@@ -29413,13 +29438,14 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
                f"(r0 set by lqa/lqr/il/ila, not a link): "
                f"{', '.join(f'0x{a:X}' for a in sorted(lifter.bi_r0_jump))}")
      lifter.link_return = compute_link_returns(insns, bounds)
++    lifter.inline_wrch = not (args.no_inline_wrch or args.trace)
 +    if not args.no_pcget_direct:
 +        lifter.pcget_bi = compute_pcget_branches(insns)
 +        lifter.func_starts = {s for (s, _e) in bounds}
      if args.force_indirect:
          forced = {int(x, 0) for x in args.force_indirect.split(",") if x.strip()}
          dropped = lifter.link_return & forced
-@@ -1333,16 +3112,80 @@
+@@ -1333,16 +3131,80 @@
                f"{', '.join(f'0x{a:X}' for a in sorted(lifter.link_return))}")
      lifter.func_starts = {s for s, e in bounds}  # for fall-through tail-call chaining
      groups = {}
@@ -29502,7 +29528,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
  
      os.makedirs(args.output, exist_ok=True)
      hp = os.path.join(args.output, args.header_name)
-@@ -1351,6 +3194,12 @@
+@@ -1351,6 +3213,12 @@
          f.write(lifter.emit_header())
      with open(sp, "w") as f:
          f.write(lifter.emit_source(args.header_name))
@@ -29515,7 +29541,7 @@ diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
  
      if args.report:
          with open(args.report, "w", encoding="utf-8") as report:
-@@ -1363,6 +3212,8 @@
+@@ -1363,6 +3231,8 @@
      print(f"Wrote {sp}")
      print(f"  {len(lifter.functions)} function(s) lifted")
      print(f"  {len(lifter.call_targets)} call target(s)")
