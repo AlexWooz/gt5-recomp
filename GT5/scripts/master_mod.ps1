@@ -58,6 +58,13 @@ $usr = Join-Path $gameDir "USRDIR"
 $ver = "1.00"
 $s = Read-Sfo (Join-Path $gameDir "PARAM.SFO")
 if ($s -and $s["APP_VER"]) { $ver = ([string]$s["APP_VER"]).Trim().TrimStart("0") }
+elseif ((Test-Path -LiteralPath (Join-Path $gameDir "USRDIR\PDIPFS")) -and (Test-Path -LiteralPath (Join-Path $Gt5 "input\EBOOT.elf"))) {
+    # Update data copied in by hand (from a PS3 or RPCS3) often comes without its PARAM.SFO: an update's executable
+    # (not one of the discs') says the game is updated, though not to which version (""). install_mod.ps1's check of
+    # the game's own files then decides whether the mod fits.
+    $discSha = @("1535B865EC7DD58E7704B378B8621532ECF844E1", "40126D2D14B0A95B9601BB11E3A6E778186067AC", "49A3662D4B541BB4E0C2E72D2602F89FEB710E71")
+    if ($discSha -notcontains (Get-FileHash -LiteralPath (Join-Path $Gt5 "input\EBOOT.elf") -Algorithm SHA1).Hash) { $ver = "" }
+}
 # What is installed: install_mod.ps1's list names the zip ("mod: GT5_2.11_Master_Mod_2.0.0_(EU-BCES00569)").
 $modName = ""
 $list = Join-Path $usr "mod_installed.txt"
@@ -93,7 +100,7 @@ if ($Show) {
     if ($n) { Write-Output "newest=$($n.Ver)"; Write-Output "file=$($n.File)" } else { Write-Output "newest=" }
     # Megabytes of Sony's updates still to download to reach 2.11 (game_version.ps1's own figure).
     $gv = Join-Path $PSScriptRoot "game_version.ps1"
-    if ($ver -ne "2.11" -and (Test-Path -LiteralPath $gv)) {
+    if ($ver -and $ver -ne "2.11" -and (Test-Path -LiteralPath $gv)) {
         foreach ($line in (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $gv -Show -Gt5 $Gt5 2>$null)) {
             if ("$line" -match '^version=02\.11 mb=(\d+)') { Write-Output "mb211=$($Matches[1])" }
         }
@@ -103,7 +110,8 @@ if ($Show) {
 
 if (-not $Get) { Fail "Usage: master_mod.ps1 -Get | -Show | -Remove" }
 if (-not $title) { Fail "The game wasn't found in this install (GT5\vfs\PS3_GAME\PARAM.SFO)." }
-if ($ver -ne "2.11") { Fail "The game isn't at update 2.11 (it is at $ver): the Master Mod needs 2.11 exactly. The launcher's Help > Master Mod changes it first; by hand: game_version.ps1 -To 2.11." }
+if ($ver -and $ver -ne "2.11") { Fail "The game isn't at update 2.11 (it is at $ver): the Master Mod needs 2.11 exactly. The launcher's Help > Master Mod changes it first; by hand: game_version.ps1 -To 2.11." }
+if (-not $ver) { Say "  the game update's version can't be read (no PARAM.SFO in GT5\hdd0\game\$title): the check of the game's own files decides" Yellow }
 
 Say "== Finding the newest Master Mod for $title" White
 $n = Find-Newest

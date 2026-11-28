@@ -86,7 +86,14 @@ function Needed([string]$to) {
 
 if ($Show) {
     Write-Output "title=$title"
-    Write-Output "installed=$cur"
+    # Update data copied in by hand can lack its PARAM.SFO: with an update's executable in GT5\input (not a disc's),
+    # the game is updated, to a version that can't be read, rather than at 1.00.
+    $shown = $cur
+    if (-not ($s -and $s["APP_VER"]) -and (Test-Path -LiteralPath (Join-Path $gameDir "USRDIR\PDIPFS")) -and (Test-Path -LiteralPath (Join-Path $Gt5 "input\EBOOT.elf"))) {
+        $discs = @("1535B865EC7DD58E7704B378B8621532ECF844E1", "40126D2D14B0A95B9601BB11E3A6E778186067AC", "49A3662D4B541BB4E0C2E72D2602F89FEB710E71")
+        if ($discs -notcontains (Get-FileHash -LiteralPath (Join-Path $Gt5 "input\EBOOT.elf") -Algorithm SHA1).Hash) { $shown = "unknown" }
+    }
+    Write-Output "installed=$shown"
     Write-Output "mod=$(if ($modOn) { 1 } else { 0 })"
     if ($rows) {
         Write-Output "version=01.00 mb=0"

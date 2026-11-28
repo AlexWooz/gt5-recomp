@@ -9,6 +9,14 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 28 Nov 2026
 
+🏷️ Released as **v0.1.130**
+
+🧩 **The Master Mod button works on update data copied in by hand** (thanks Arpadiam, on Discord)
+- Arpadiam's North America 2.11 showed as **version 1.00** in the new *GT5 Master Mod* window, which then offered to download 4.2 GB of updates. Their 2.11 data was copied in by hand (before the launcher could install updates) without the update's `PARAM.SFO`, the file the version is read from.
+- An update's data without its `PARAM.SFO`, next to an update's executable (not a disc's), now reads as "a game update whose version can't be read" in both *GT5 Master Mod* and *Game version and DLC*. The Master Mod button then installs straight away and lets the check of the game's own files decide: over an older Master Mod copied in by hand, the zip's name must name your game and at least one of the game's own files must still be exactly the zip's original. A game whose `PARAM.SFO` says another version (2.17) is still refused.
+- *Game version and DLC* offers 2.11 first for such a game, not 1.00 (which would remove the update's data).
+- Checked here on the European 2.11 stand-in without its `PARAM.SFO` and a hand-copied 2.0.0: installed, and Remove gave the game's files back byte for byte; with a `PARAM.SFO` saying 2.17 the zip was refused.
+
 🏷️ Released as **v0.1.129**
 
 🧩 **The GT5 Master Mod is one button: Help > GT5 Master Mod > Install it** (thanks Arpadiam and Keduboneur78, on Discord)

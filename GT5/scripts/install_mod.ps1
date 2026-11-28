@@ -150,19 +150,23 @@ try {
         # version's doesn't, and then the zip's name has to say this game's ID and update.
         $weak = $null; $weakChanged = @()
         foreach ($g in $games) {
-            $fits = $true; $other = $false; $chg = @()
+            $fits = $true; $other = $false; $chg = @(); $exact = 0
             foreach ($rel in $orig.Keys) {
                 $have = Join-Path $g.FullName ("USRDIR\PDIPFS_before_mod\" + $rel.Replace('/', '\'))
                 if (-not (Test-Path -LiteralPath $have)) { $have = Join-Path $g.FullName ("USRDIR\PDIPFS\" + $rel.Replace('/', '\')) }
                 if (-not (Test-Path -LiteralPath $have)) { $fits = $false; break }
                 $hb = [IO.File]::ReadAllBytes($have)
-                if (Same $hb (Bytes $orig[$rel])) { continue }
+                if (Same $hb (Bytes $orig[$rel])) { $exact++; continue }
                 $chg += $rel
                 if (-not ($mod.ContainsKey($rel) -and (Same $hb (Bytes $mod[$rel])))) { $other = $true }
             }
             if (-not $fits) { continue }
             if (-not $other) { $target = $g; $changed = $chg; break }
-            if (-not $weak -and $nameId -eq $g.Name -and (-not $nameVer -or (Game-Ver $g.FullName) -eq $nameVer)) { $weak = $g; $weakChanged = $chg }
+            # An older version copied in by hand: the zip's name must say this game, and the game's update the one the
+            # zip was made for. Update data copied in by hand can lack its PARAM.SFO (no version to read): then at least
+            # one of the game's own files must still be exactly the zip's original (the same release's file).
+            $gv = Game-Ver $g.FullName
+            if (-not $weak -and $nameId -eq $g.Name -and (-not $nameVer -or $gv -eq $nameVer -or (-not $gv -and $exact -gt 0))) { $weak = $g; $weakChanged = $chg }
         }
         if (-not $target -and $weak) { $target = $weak; $changed = $weakChanged }
         if ($target -and $changed.Count) {
@@ -183,7 +187,8 @@ try {
     $usr = Join-Path $target.FullName "USRDIR"
     $pd = Join-Path $usr "PDIPFS"
     $keep = Join-Path $usr "PDIPFS_before_mod"
-    Say "Game: $($target.Name) $(Game-Ver $target.FullName)" White
+    $tv = Game-Ver $target.FullName
+    Say "Game: $($target.Name) $(if ($tv) { $tv } else { '(an update whose version can''t be read: no PARAM.SFO)' })" White
     # A mod already in this game is taken out first, so what gets kept below is the game's own files.
     if (Test-Path -LiteralPath (Join-Path $usr "mod_installed.txt")) {
         $n = Remove-Mod $usr

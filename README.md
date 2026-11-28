@@ -1098,7 +1098,9 @@ before anything is changed), then copies the mod's `PDIPFS` files into
 `GT5\hdd0\game\<title ID>\USRDIR\PDIPFS`. Nothing in the zip is run. The game files it replaces are kept
 in `USRDIR\PDIPFS_before_mod`, and `USRDIR\mod_installed.txt` lists what was added. Over a Master Mod
 copied in by hand, an older version is recognised by the zip's name (your game's ID and 2.11 in it, as the
-mod's own downloads are named), and the zip's original files are what Remove puts back.
+mod's own downloads are named), and the zip's original files are what Remove puts back. Update data copied in
+by hand without its `PARAM.SFO` shows as "a game update whose version can't be read" (since v0.1.130): the
+button then installs straight away, and the check of your game's own files decides.
 
 - **The first start afterwards takes longer**, and the first visit to each track or car can stutter for a
   few seconds: the game rebuilds its lists and copies files from the disc again.

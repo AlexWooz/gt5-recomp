@@ -595,6 +595,7 @@ namespace Gt5Launcher
             { "ver.heading", new[] { "Game version", "游戏版本" } },
             { "ver.yours", new[] { "Your game: {0} ({1}), version {2}", "你的游戏：{0}（{1}），版本 {2}" } },
             { "ver.unknown", new[] { "The game's version couldn't be read (is the game installed?).", "无法读取游戏版本（游戏是否已安装？）。" } },
+            { "ver.yours.upd", new[] { "Your game: {0} ({1}), with a game update whose version can't be read", "你的游戏：{0}（{1}），已装游戏更新，但无法读取其版本" } },
             { "ver.to", new[] { "Change to", "更改为" } },
             { "ver.disc", new[] { "{0} (the disc)", "{0}（光盘版）" } },
             { "ver.mm", new[] { "{0} (the one the Master Mod needs)", "{0}（Master Mod 需要的版本）" } },
@@ -1142,7 +1143,9 @@ namespace Gt5Launcher
             var head = new Label { Text = T.Get("ver.heading"), Font = Look.F(14f, FontStyle.Bold), AutoSize = true, Location = new Point(x, y) };
             Controls.Add(head); y += 40;
             var yours = new Label { ForeColor = Look.Dim, AutoSize = false, Size = new Size(w, 22), Location = new Point(x, y),
-                                    Text = read && title != "" ? string.Format(T.Get("ver.yours"), RegionName(title), title, ShowVer(installed)) : T.Get("ver.unknown") };
+                                    Text = !read || title == "" ? T.Get("ver.unknown")
+                                         : installed == "unknown" ? string.Format(T.Get("ver.yours.upd"), RegionName(title), title)
+                                         : string.Format(T.Get("ver.yours"), RegionName(title), title, ShowVer(installed)) };
             Controls.Add(yours); y += 32;
             var to = new Label { Text = T.Get("ver.to"), AutoSize = true, Location = new Point(x, y + 4) };
             Controls.Add(to);
@@ -1182,6 +1185,9 @@ namespace Gt5Launcher
             Controls.Add(close);
             box.SelectedIndexChanged += delegate { Explain(); };
             int at = vers.IndexOf(installed);
+            // An update whose version can't be read is most often 2.11 copied in by hand for the Master Mod: 2.11 is
+            // offered first rather than 1.00 (which would remove the update's data).
+            if (at < 0 && installed == "unknown") at = vers.IndexOf("02.11");
             if (box.Items.Count > 0) box.SelectedIndex = at >= 0 ? at : 0;
             Explain();
         }
@@ -1268,7 +1274,11 @@ namespace Gt5Launcher
             y += 40;
             Controls.Add(new Label { Text = T.Get("mm.about"), ForeColor = Look.Dim, AutoSize = false, Size = new Size(w, 58), Location = new Point(x, y) });
             y += 64;
-            string game = title != "" ? string.Format(T.Get("ver.yours"), VersionForm.RegionName(title), title, version) : T.Get("ver.unknown");
+            // version "": an update whose version can't be read (data copied in by hand without its PARAM.SFO); the mod's
+            // own check of the game's files decides, so the button doesn't offer to change the version.
+            string game = title == "" ? T.Get("ver.unknown")
+                        : version == "" ? string.Format(T.Get("ver.yours.upd"), VersionForm.RegionName(title), title)
+                        : string.Format(T.Get("ver.yours"), VersionForm.RegionName(title), title, version);
             Controls.Add(new Label { Text = game, AutoSize = false, Size = new Size(w, 22), Location = new Point(x, y) });
             y += 26;
             string have = mmver != "" ? string.Format(T.Get("mm.installed"), mmver) : mod != "" ? string.Format(T.Get("mm.installed.other"), mod) : T.Get("mm.none");
@@ -1280,7 +1290,7 @@ namespace Gt5Launcher
             // What the button does, in one go.
             bool can = title != "" && newest != "";
             string info, btn;
-            NeedsVersion = version != "2.11";
+            NeedsVersion = version != "2.11" && version != "";
             if (title == "") { info = ""; btn = T.Get("mm.btn.install"); }
             else if (newest == "") { info = T.Get("mm.do.offline"); btn = T.Get("mm.btn.install"); }
             else if (NeedsVersion) { info = mb211 > 0 ? string.Format(T.Get("mm.do.ver"), mb211) : T.Get("mm.do.ver0"); btn = T.Get("mm.btn.install"); }
