@@ -9,6 +9,14 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 28 Nov 2026
 
+🏷️ Released as **v0.1.128**
+
+🚗 **Car reflections no longer turn into coloured noise in long sessions** (thanks SpaceBoi, on Discord)
+- After about half an hour of races and menus, the paint of your car and the cars near it could reflect a speckled, rainbow-coloured noise instead of the surroundings, until the game was restarted. SpaceBoi's log shows when: the screenshot is from three minutes after the port's table of the game's pictures filled up.
+- The port keeps a table of the pictures GT5 draws on the graphics card (192 places). GT5 puts them at new places in video memory for each scene, and the table never let go of old ones, so after enough scenes it was full and every new picture was dropped. When a race then put its reflection map somewhere new, the reflections were read from memory the graphics card had never written: the noise. Other dropped pictures could break other things the same way.
+- A full table now gives a new picture the place of one that a larger picture replaced, or of the one unused the longest (30 seconds or more). `LD_SURF_IDLE=0` brings back the old behaviour.
+- Checked here with the table made small enough to fill before the car-select screen: without the change the showroom and the car vanished (only the car's mirror image was left) and the race was never reached; with it the showroom, the car's reflections and the race look as they should. A short session uses about a third of the table, so it behaves as before.
+
 🏷️ Released as **v0.1.127**
 
 🛠️ **DLSS, DLAA and FSR keep more of the road's detail in motion** (thanks cilliersprins-afk, How3010 and Arpadiam: [#64](https://github.com/MormonFTP-hub/gt5-recomp/issues/64), [#62](https://github.com/MormonFTP-hub/gt5-recomp/issues/62))
