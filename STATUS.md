@@ -134,6 +134,8 @@ performance matters more than the graphics card.
 
 The last few days; the full history since 1 November is in [CHANGELOG.md](CHANGELOG.md).
 
+- **28 Nov 2026 (evening):** the GT5 Master Mod is one button (launcher **Help** > **GT5 Master Mod** > **Install it**): the game goes to 2.11 if needed, the newest Master Mod for your release comes from the mod's own site and is installed, also over one copied in by hand (Master Mod 2.0.1 came out today); a gamepad with a vibration driver is no longer taken for a steering wheel, and a controller driver that crashes no longer takes the game with it (#67) (v0.1.129).
+
 - **28 Nov 2026 (afternoon):** car reflections no longer turn into coloured noise after about half an hour of play: the port's table of the game's pictures filled up and dropped new ones; it now reuses the places of unused ones (v0.1.128).
 - **28 Nov 2026 (morning):** DLSS, DLAA and FSR pick textures one step sharper, keeping more of the road's detail in motion (#64) (v0.1.127).
 - **28 Nov 2026:** ultrawide screens get the whole screen again in 1080p mode (it was a squeezed 16:9 box; #61), both renderers; the Xbox button (or a PS button) can open the in-game menu (Controls > Menu buttons on a controller) (v0.1.125).

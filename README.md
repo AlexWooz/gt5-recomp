@@ -1071,34 +1071,42 @@ steps; the launcher's *Help > Game version and DLC* does.
 
 ### Game mods (the GT5 Master Mod)
 
-A mod that comes as a zip of `PDIPFS` files, like the [GT5 Master Mod](https://gt5mm.gt-mod.site/),
-installs straight into the port. No RPCS3 step is needed for the mod itself.
+**The [GT5 Master Mod](https://gt5mm.gt-mod.site/) (Nenkai's and ddm's) is one button (since v0.1.129):** in
+the launcher, *Help > GT5 Master Mod*, then **Install it**. That's all. The window shows your game, the Master
+Mod you have (if any) and the newest one on the mod's site, and the button does every step:
 
-1. **Bring the game to the update the mod needs.** The Master Mod needs **2.11 exactly**, not higher and
-   not lower: in the launcher, *Help > Game version and DLC*, pick 2.11 ([Game version](#game-version)), or
-   install the update packages from 1.05 up to 2.11 as in [Game updates](#game-updates). The launcher builds
-   the game for the update right after (about 20 minutes).
-2. **Download the mod's zip for your release of the game** from the mod's own site: the one named for
-   your game's ID (Europe `BCES00569`, North America `BCUS98114`, and so on). The game's files are locked
-   per release, so another release's zip doesn't work.
-3. In the launcher: *Help > Install a game mod (.zip)*, and pick the zip. Without the launcher:
-   `powershell -ExecutionPolicy Bypass -File GT5\scripts\install_mod.ps1 <the zip>`.
+1. If your game isn't at update **2.11** (the only one the mod works on), it takes it there first, with
+   Sony's own updates, as [Game version](#game-version) does.
+2. It downloads the newest Master Mod made for your release of the game (Europe `BCES00569`, North America
+   `BCUS98114`, Asia `BCAS20108`, Japan `BCJS30001`) straight from the mod's own site, about 400 MB.
+3. It installs it, after checking that it fits your game.
+4. If the game's version changed, it builds the game for 2.11 (about 20 minutes).
 
-What it does: it checks that the zip fits the installed game (the Master Mod's zip brings the game's two
-original files it was made from; they must be the same as yours, so a wrong version or region is refused
+**When a new Master Mod comes out**, the same window says so and the button reads **Update to x.y.z**: it
+puts the new one in place of the old one. A Master Mod you copied in by hand before is replaced too.
+**Remove it** in the same window puts the game's own files back.
+
+Without the launcher: `powershell -ExecutionPolicy Bypass -File GT5\scripts\master_mod.ps1 -Get` (the game
+must be at 2.11 already: `GT5\scripts\game_version.ps1 -To 2.11` first), `-Remove` to take it out.
+
+**Another mod that comes as a zip of `PDIPFS` files**, or a Master Mod zip you downloaded yourself:
+**From a zip...** in the same window, or `GT5\scripts\install_mod.ps1 <the zip>`.
+
+What installing does: it checks that the zip fits the installed game (the Master Mod's zip brings the game's
+two original files it was made from; they must be the same as yours, so a wrong version or region is refused
 before anything is changed), then copies the mod's `PDIPFS` files into
 `GT5\hdd0\game\<title ID>\USRDIR\PDIPFS`. Nothing in the zip is run. The game files it replaces are kept
-in `USRDIR\PDIPFS_before_mod`, and `USRDIR\mod_installed.txt` lists what was added.
+in `USRDIR\PDIPFS_before_mod`, and `USRDIR\mod_installed.txt` lists what was added. Over a Master Mod
+copied in by hand, an older version is recognised by the zip's name (your game's ID and 2.11 in it, as the
+mod's own downloads are named), and the zip's original files are what Remove puts back.
 
 - **The first start afterwards takes longer**, and the first visit to each track or car can stutter for a
   few seconds: the game rebuilds its lists and copies files from the disc again.
-- **To remove it:** the same button (it reads *Remove the game mod* while one is installed), or
-  `install_mod.ps1 -Remove`. The game's own files come back. A save made with the mod may not load
-  without it, so keep a copy of your save from before.
+- **A save made with the mod may not load without it**, so keep a copy of your save from before (the
+  `GT5\gamedata` folder).
 - Extras inside a mod's zip (the Master Mod's `Debug_Cam_Addon` folder) aren't installed by this.
-- Checked with the Master Mod 2.0.0a on Europe 2.11: its menus and news, Arcade's Master level, a 16-car
-  race and a time trial at Rome. The North America zip is checked the same way by the script; the game
-  itself with it hasn't been run here (no North America disc on the test PC).
+- Checked with the Master Mod 2.0.0a and 2.0.1 on Europe 2.11. The North America zip is checked the same
+  way by the script; the game itself with it hasn't been run here (no North America disc on the test PC).
 
 <a id="dlc"></a>
 

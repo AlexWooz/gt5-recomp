@@ -14,6 +14,10 @@
 # - Every game file the mod replaces is kept in USRDIR\PDIPFS_before_mod, and USRDIR\mod_installed.txt lists
 #   what was added and replaced, so -Remove puts the game back exactly. Installing another mod (or a newer
 #   version of the same one) into a game first removes the one that is there.
+# - A Master Mod copied into the game by hand (its own guide's way) is replaced too: the same version is still
+#   recognised by its files, an older one by the zip's name (the game's ID and update in it, as the mod's own
+#   downloads are named); the zip's originals are what Remove puts back. master_mod.ps1 downloads the newest
+#   Master Mod for the game and runs this.
 # - A save made with a mod may not load without it (cars and tracks the game doesn't have).
 param([Parameter(Position = 0)][string]$Zip = "", [switch]$Remove, [string]$Gt5 = "")
 $ErrorActionPreference = "Stop"
@@ -132,18 +136,37 @@ try {
     Say "Mod: $modName ($($mod.Count) files)" White
 
     # Which game it is for.
+    # The zip's own name, where it says (the Master Mod's "GT5_2.11_Master_Mod_2.0.1_(EU-BCES00569).zip"): the game's
+    # ID and the update it was made for.
+    $nameId = if ($modName -match '([A-Z]{4}\d{5})') { $Matches[1] } else { "" }
+    $nameVer = if ($modName -match '^GT5_(\d\.\d\d)_') { $Matches[1] } else { "" }
     $target = $null
+    $changed = @()   # the game's own files (of the zip's originals) that a mod copied in by hand had changed already
     if ($orig.Count) {
         # The zip brings the game files it was made from: the game here must have exactly those. Where a mod
         # is installed already, the game's own copy of a file it replaced is the one in PDIPFS_before_mod.
+        # A Master Mod copied in by hand (as its own guide says, before the launcher could install it) changed
+        # them in place: this same version's copy of a file still shows the game is the right one; an older
+        # version's doesn't, and then the zip's name has to say this game's ID and update.
+        $weak = $null; $weakChanged = @()
         foreach ($g in $games) {
-            $fits = $true
+            $fits = $true; $other = $false; $chg = @()
             foreach ($rel in $orig.Keys) {
                 $have = Join-Path $g.FullName ("USRDIR\PDIPFS_before_mod\" + $rel.Replace('/', '\'))
                 if (-not (Test-Path -LiteralPath $have)) { $have = Join-Path $g.FullName ("USRDIR\PDIPFS\" + $rel.Replace('/', '\')) }
-                if (-not (Test-Path -LiteralPath $have) -or -not (Same ([IO.File]::ReadAllBytes($have)) (Bytes $orig[$rel]))) { $fits = $false; break }
+                if (-not (Test-Path -LiteralPath $have)) { $fits = $false; break }
+                $hb = [IO.File]::ReadAllBytes($have)
+                if (Same $hb (Bytes $orig[$rel])) { continue }
+                $chg += $rel
+                if (-not ($mod.ContainsKey($rel) -and (Same $hb (Bytes $mod[$rel])))) { $other = $true }
             }
-            if ($fits) { $target = $g; break }
+            if (-not $fits) { continue }
+            if (-not $other) { $target = $g; $changed = $chg; break }
+            if (-not $weak -and $nameId -eq $g.Name -and (-not $nameVer -or (Game-Ver $g.FullName) -eq $nameVer)) { $weak = $g; $weakChanged = $chg }
+        }
+        if (-not $target -and $weak) { $target = $weak; $changed = $weakChanged }
+        if ($target -and $changed.Count) {
+            Say "  the game's own $($changed -join ', ') had been changed already (a mod copied in by hand): replaced now, and the zip's originals kept for Remove" Yellow
         }
         if (-not $target) {
             $here = ($games | ForEach-Object { "$($_.Name) $(Game-Ver $_.FullName)".Trim() }) -join ", "
@@ -174,14 +197,30 @@ try {
     # still be taken out.
     $list = Join-Path $usr "mod_installed.txt"
     $added = 0; $replaced = 0
+    # Over a mod copied in by hand, the files it brought aren't the game's: the zip's originals are the game's own
+    # files it replaces (the Master Mod's guide reverts with exactly those), everything else of the mod's is new.
+    $byHand = $changed.Count -gt 0
     foreach ($rel in ($mod.Keys | Sort-Object)) {
         $dst = Join-Path $pd $rel.Replace('/', '\')
-        if (Test-Path -LiteralPath $dst) {
-            $old = Join-Path $keep $rel.Replace('/', '\')
+        $old = Join-Path $keep $rel.Replace('/', '\')
+        if ($orig.ContainsKey($rel)) {
+            New-Item -ItemType Directory -Force (Split-Path $old -Parent) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($orig[$rel], $old, $true)
+            $lines.Add("* $rel"); $replaced++
+        } elseif ((Test-Path -LiteralPath $dst) -and -not $byHand) {
             New-Item -ItemType Directory -Force (Split-Path $old -Parent) | Out-Null
             Copy-Item -LiteralPath $dst -Destination $old -Force
             $lines.Add("* $rel"); $replaced++
         } else { $lines.Add("+ $rel"); $added++ }
+    }
+    # The game's own files a mod copied in by hand had changed and this one leaves alone: they stay as they are, but
+    # their originals are kept, so Remove puts the game back exactly.
+    foreach ($rel in $changed) {
+        if ($mod.ContainsKey($rel)) { continue }
+        $old = Join-Path $keep $rel.Replace('/', '\')
+        New-Item -ItemType Directory -Force (Split-Path $old -Parent) | Out-Null
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($orig[$rel], $old, $true)
+        $lines.Add("* $rel"); $replaced++
     }
     [IO.File]::WriteAllLines($list, $lines)
     foreach ($rel in ($mod.Keys | Sort-Object)) {

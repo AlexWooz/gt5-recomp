@@ -600,7 +600,7 @@ namespace Gt5Launcher
             { "ver.mm", new[] { "{0} (the one the Master Mod needs)", "{0}（Master Mod 需要的版本）" } },
             { "ver.newest", new[] { "{0} (the newest)", "{0}（最新）" } },
             { "ver.same", new[] { "This is the version installed now.", "这是当前安装的版本。" } },
-            { "ver.modon", new[] { "A game mod is installed: remove it first (Help > Remove the game mod), then change the version.", "已安装游戏模组：请先移除（帮助 > 移除游戏模组），再更改版本。" } },
+            { "ver.modon", new[] { "A game mod is installed: remove it first (Help > GT5 Master Mod > Remove it), then change the version.", "已安装游戏模组：请先移除（帮助 > GT5 Master Mod > 移除），再更改版本。" } },
             { "ver.to100", new[] { "The updates' data is removed and the game is built again for the disc's version (about 20 minutes).", "将移除更新数据，并为光盘版重新构建游戏（约 20 分钟）。" } },
             { "ver.dl", new[] { "Downloads {0} MB of official updates from Sony and installs them, then builds the game for that version (about 20 minutes once they're downloaded).", "从 Sony 下载 {0} MB 官方更新并安装，然后为该版本构建游戏（下载完成后约 20 分钟）。" } },
             { "ver.dl0", new[] { "The updates it needs are already downloaded: installs them, then builds the game for that version (about 20 minutes).", "所需更新已下载：安装后为该版本构建游戏（约 20 分钟）。" } },
@@ -628,6 +628,32 @@ namespace Gt5Launcher
             { "mod.notmod", new[] { "That zip isn't a mod this can install.", "这个 zip 不是可以安装的模组。" } },
             { "mod.ask.remove", new[] { "Remove the game mod?", "移除游戏模组？" } },
             { "mod.ask.remove.text", new[] { "The game's own files come back. A save made with the mod may not load without it.", "游戏原本的文件会恢复。用模组存的存档在没有模组时可能无法读取。" } },
+            // The GT5 Master Mod in one window (MasterModForm): master_mod.ps1 finds the newest version on the mod's own site,
+            // downloads the zip for the game's ID and installs it; the game is taken to 2.11 first when it isn't there.
+            { "help.mm", new[] { "GT5 Master Mod", "GT5 Master Mod" } },
+            { "mm.about", new[] { "Nenkai's and ddm's mod for update 2.11: restored debug features and PS2 tracks, new dealerships, Arcade's Master difficulty, custom events and more. It comes straight from the mod's own site, gt5mm.gt-mod.site.", "Nenkai 和 ddm 为 2.11 更新制作的模组：恢复调试功能和 PS2 赛道、新的车行、街机模式 Master 难度、自定义赛事等。直接从模组官网 gt5mm.gt-mod.site 下载。" } },
+            { "mm.installed", new[] { "Installed: Master Mod {0}", "已安装：Master Mod {0}" } },
+            { "mm.installed.other", new[] { "Installed: {0}", "已安装：{0}" } },
+            { "mm.none", new[] { "Not installed", "未安装" } },
+            { "mm.newest", new[] { "Newest on the mod's site: {0}", "模组官网上的最新版本：{0}" } },
+            { "mm.offline", new[] { "The mod's site couldn't be reached just now.", "暂时无法连接模组官网。" } },
+            { "mm.do.ver", new[] { "Takes the game to update 2.11 first (the version the mod needs; downloads {0} MB from Sony), then downloads the Master Mod for your release (about 400 MB) and installs it, then builds the game for 2.11 (about 20 minutes).", "先把游戏更新到 2.11（模组需要的版本；从 Sony 下载 {0} MB），再下载适合你版本的 Master Mod（约 400 MB）并安装，然后为 2.11 构建游戏（约 20 分钟）。" } },
+            { "mm.do.ver0", new[] { "Takes the game to update 2.11 first (the version the mod needs; its updates are already downloaded), then downloads the Master Mod for your release (about 400 MB) and installs it, then builds the game for 2.11 (about 20 minutes).", "先把游戏更新到 2.11（模组需要的版本；所需更新已下载），再下载适合你版本的 Master Mod（约 400 MB）并安装，然后为 2.11 构建游戏（约 20 分钟）。" } },
+            { "mm.do.new", new[] { "Downloads the Master Mod {0} made for your release (about 400 MB) and installs it. The first start afterwards takes longer.", "下载适合你版本的 Master Mod {0}（约 400 MB）并安装。之后的第一次启动会比较慢。" } },
+            { "mm.do.upd", new[] { "Downloads the Master Mod {0} and puts it in place of the one installed. Your saves stay.", "下载 Master Mod {0} 并替换已安装的版本。你的存档不变。" } },
+            { "mm.do.same", new[] { "You have the newest version.", "你已经是最新版本。" } },
+            { "mm.do.offline", new[] { "Try again later. A zip you downloaded yourself from the mod's site installs with From a zip.", "请稍后再试。你自己从模组官网下载的 zip 可以用“从 zip 安装”安装。" } },
+            { "mm.save", new[] { "A save made with the mod may not load without it: keep a copy of your save from before (the GT5\\gamedata folder).", "用模组存的存档在没有模组时可能无法读取：请先备份存档（GT5\\gamedata 文件夹）。" } },
+            { "mm.btn.install", new[] { "Install it", "安装" } },
+            { "mm.btn.update", new[] { "Update to {0}", "更新到 {0}" } },
+            { "mm.btn.same", new[] { "Installed", "已安装" } },
+            { "mm.btn.remove", new[] { "Remove it", "移除" } },
+            { "mm.btn.zip", new[] { "From a zip...", "从 zip 安装..." } },
+            { "mm.title", new[] { "Installing the Master Mod", "正在安装 Master Mod" } },
+            { "mm.done", new[] { "Installed. The first start after this can take a while.", "已安装。之后的第一次启动可能需要一些时间。" } },
+            { "mm.notdone", new[] { "The Master Mod wasn't installed. The log says why.", "Master Mod 未安装。详情见日志。" } },
+            { "mm.net", new[] { "The mod's site couldn't be reached. Try again later: what's downloaded is kept.", "无法连接模组官网。请稍后再试：已下载的部分会保留。" } },
+            { "mm.not211", new[] { "The game isn't at update 2.11, which the Master Mod needs.", "游戏不是 Master Mod 需要的 2.11 更新。" } },
             // Joining GT.VOL when it was copied in pieces (Play)
             { "vol.ask", new[] { "Join the game's data?", "合并游戏数据？" } },
             { "vol.text", new[] { "The game's data was copied in pieces, as happens with some USB drives. The game needs it in one piece: joining takes a few minutes and about 12 GB of free space.", "游戏数据是分成多个部分复制的（某些 U 盘会这样）。游戏需要完整的一份：合并需要几分钟和约 12 GB 可用空间。" } },
@@ -1091,7 +1117,7 @@ namespace Gt5Launcher
         readonly FlatButton change;
 
         static string ShowVer(string v) { return v.StartsWith("0") ? v.Substring(1) : v; }
-        static string RegionName(string id)
+        internal static string RegionName(string id)
         {
             switch (id)
             {
@@ -1214,6 +1240,108 @@ namespace Gt5Launcher
             if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out a) && double.TryParse(installed, NumberStyles.Float, CultureInfo.InvariantCulture, out b) && a < b)
                 s += " " + T.Get("ver.back");
             info.Text = s;
+        }
+    }
+
+    // The GT5 Master Mod in one window (Help > GT5 Master Mod): what is installed, the newest version on the mod's site,
+    // and one button that does the rest (master_mod.ps1 -Get, after game_version.ps1 -To 2.11 when the game isn't there).
+    // What it shows comes from master_mod.ps1 -Show; the work is the main window's (RunMasterMod).
+    class MasterModForm : Form
+    {
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
+        public string Choice;          // "get", "remove", "zip" or null
+        public bool NeedsVersion;      // with "get": the game goes to 2.11 first
+        string title = "", version = "", mod = "", mmver = "", newest = "";
+        long mb211 = -1;
+
+        public MasterModForm(string script, string gt5)
+        {
+            ReadState(script, gt5);
+            Text = T.Get("help.mm");
+            ClientSize = new Size(600, 380);
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            BackColor = Look.Bg; ForeColor = Look.Text; Font = Look.F(10f, FontStyle.Regular);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            int x = 24, w = 552, y = 18;
+            Controls.Add(new Label { Text = T.Get("help.mm"), Font = Look.F(14f, FontStyle.Bold), AutoSize = true, Location = new Point(x, y) });
+            y += 40;
+            Controls.Add(new Label { Text = T.Get("mm.about"), ForeColor = Look.Dim, AutoSize = false, Size = new Size(w, 58), Location = new Point(x, y) });
+            y += 64;
+            string game = title != "" ? string.Format(T.Get("ver.yours"), VersionForm.RegionName(title), title, version) : T.Get("ver.unknown");
+            Controls.Add(new Label { Text = game, AutoSize = false, Size = new Size(w, 22), Location = new Point(x, y) });
+            y += 26;
+            string have = mmver != "" ? string.Format(T.Get("mm.installed"), mmver) : mod != "" ? string.Format(T.Get("mm.installed.other"), mod) : T.Get("mm.none");
+            Controls.Add(new Label { Text = have, AutoSize = false, Size = new Size(w, 22), Location = new Point(x, y) });
+            y += 26;
+            Controls.Add(new Label { Text = newest != "" ? string.Format(T.Get("mm.newest"), newest) : T.Get("mm.offline"),
+                                     ForeColor = newest != "" ? Look.Text : Color.FromArgb(240, 190, 90), AutoSize = false, Size = new Size(w, 22), Location = new Point(x, y) });
+            y += 34;
+            // What the button does, in one go.
+            bool can = title != "" && newest != "";
+            string info, btn;
+            NeedsVersion = version != "2.11";
+            if (title == "") { info = ""; btn = T.Get("mm.btn.install"); }
+            else if (newest == "") { info = T.Get("mm.do.offline"); btn = T.Get("mm.btn.install"); }
+            else if (NeedsVersion) { info = mb211 > 0 ? string.Format(T.Get("mm.do.ver"), mb211) : T.Get("mm.do.ver0"); btn = T.Get("mm.btn.install"); }
+            else if (mmver == "" && mod == "") { info = string.Format(T.Get("mm.do.new"), newest); btn = T.Get("mm.btn.install"); }
+            else if (mmver == newest) { info = T.Get("mm.do.same"); btn = T.Get("mm.btn.same"); can = false; }
+            else { info = string.Format(T.Get("mm.do.upd"), newest); btn = string.Format(T.Get("mm.btn.update"), newest); }
+            // With a mod installed and the game not at 2.11 the version can't change: remove it first (game_version.ps1 refuses).
+            if (NeedsVersion && mod != "") { info = T.Get("ver.modon"); can = false; }
+            Controls.Add(new Label { Text = info, AutoSize = false, Size = new Size(w, 62), Location = new Point(x, y) });
+            y += 66;
+            Controls.Add(new Label { Text = T.Get("mm.save"), ForeColor = Look.Dim, Font = Look.F(9f, FontStyle.Regular), AutoSize = false, Size = new Size(w, 36), Location = new Point(x, y) });
+            y += 44;
+            var zip = new FlatButton(T.Get("mm.btn.zip"), Look.Panel, Look.NavHot) { Location = new Point(x, y), Size = new Size(130, 34) };
+            zip.Click += delegate { Choice = "zip"; Close(); };
+            Controls.Add(zip);
+            if (mod != "")
+            {
+                var rem = new FlatButton(T.Get("mm.btn.remove"), Look.Panel, Look.NavHot) { Location = new Point(x + 140, y), Size = new Size(110, 34) };
+                rem.Click += delegate { Choice = "remove"; Close(); };
+                Controls.Add(rem);
+            }
+            var get = new FlatButton(btn, can ? Look.Blue : Look.Panel, can ? Color.FromArgb(90, 160, 240) : Look.Panel) { Location = new Point(x + w - 300, y), Size = new Size(160, 34), Enabled = can };
+            if (!can) get.ForeColor = Look.Dim;
+            get.Click += delegate { Choice = "get"; Close(); };
+            Controls.Add(get);
+            var close = new FlatButton(T.Get("uw.close"), Look.Panel, Look.NavHot) { Location = new Point(x + w - 130, y), Size = new Size(130, 34) };
+            close.Click += delegate { Close(); };
+            Controls.Add(close);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try { int on = 1; if (DwmSetWindowAttribute(Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(Handle, 19, ref on, 4); } catch { }
+        }
+
+        // master_mod.ps1 -Show: title=, version=, mod=, mmver=, newest=, file=, mb211=
+        void ReadState(string script, string gt5)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("powershell.exe",
+                    "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Show -Gt5 \"" + gt5 + "\"")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8 };
+                using (var p = Process.Start(psi))
+                {
+                    string all = p.StandardOutput.ReadToEnd();
+                    p.WaitForExit(40000);
+                    foreach (string raw in all.Split('\n'))
+                    {
+                        string l = raw.Trim();
+                        if (l.StartsWith("title=")) title = l.Substring(6);
+                        else if (l.StartsWith("version=")) version = l.Substring(8);
+                        else if (l.StartsWith("mod=")) mod = l.Substring(4);
+                        else if (l.StartsWith("mmver=")) mmver = l.Substring(6);
+                        else if (l.StartsWith("newest=")) newest = l.Substring(7);
+                        else if (l.StartsWith("mb211=")) long.TryParse(l.Substring(6), NumberStyles.Integer, CultureInfo.InvariantCulture, out mb211);
+                    }
+                }
+            }
+            catch { }
         }
     }
 
@@ -2648,6 +2776,21 @@ namespace Gt5Launcher
                     f.Close();
                 }
             }
+            // And the GT5 Master Mod window.
+            if (File.Exists(MasterScript()))
+            {
+                using (var f = new MasterModForm(MasterScript(), P.Gt5))
+                {
+                    f.StartPosition = FormStartPosition.Manual; f.Location = new Point(-4000, -4000);
+                    f.Show(); Application.DoEvents();
+                    using (var bmp = new Bitmap(f.Width, f.Height))
+                    {
+                        f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+                        bmp.Save(Path.Combine(dir, "launcher_mastermod.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    f.Close();
+                }
+            }
         }
 
         // (A first start used to pick 720p from the processor count: a graphics choice made from the CPU, while the
@@ -3793,7 +3936,7 @@ namespace Gt5Launcher
                 new[] { "help.readme", "https://github.com/MormonFTP-hub/gt5-recomp#faq" },
                 new[] { "help.changes", "https://github.com/MormonFTP-hub/gt5-recomp/blob/main/CHANGELOG.md" },
                 new[] { "help.discord", "https://discord.gg/xvhGcuD7Kk" },
-                new[] { "help.shaders", "shaders" }, new[] { "help.version", "version" }, new[] { "help.pkg", "pkg" }, new[] { "help.mod", "mod" },
+                new[] { "help.shaders", "shaders" }, new[] { "help.version", "version" }, new[] { "help.pkg", "pkg" }, new[] { "help.mm", "mm" },
             };
             // Two columns (the list no longer fits in one without scrolling): the first half down the left.
             int rows = (links.Length + 1) / 2, y0 = y;
@@ -3803,8 +3946,6 @@ namespace Gt5Launcher
                 var b = new FlatButton(T.Get(l[0]), Look.Panel, Look.NavHot) { Location = new Point(i < rows ? 0 : 316, y0 + (i % rows) * 48), Size = new Size(300, 40), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10, 0, 0, 0) };
                 string target = l[1];
                 b.Click += delegate { HelpAction(target); };
-                // One button for the mod: it installs one, or removes the one that is installed.
-                if (target == "mod") { modButton = b; RefreshModButton(); }
                 p.Controls.Add(b);
             }
             y = y0 + rows * 48;
@@ -3848,6 +3989,37 @@ namespace Gt5Launcher
                     dlg.Filter = "PS3 packages (*.pkg)|*.pkg"; dlg.Multiselect = true; dlg.Title = T.Get("help.pkg");
                     if (dlg.ShowDialog(this) != DialogResult.OK || dlg.FileNames.Length == 0) return;
                     InstallPkg(dlg.FileNames);
+                    return;
+                }
+                if (what == "mm")
+                {
+                    if (strip.Busy) { status.Text = T.Get("busy"); return; }
+                    if (GameRunning() || running) { strip.Note("help.mm", "fail.game"); return; }
+                    if (!File.Exists(MasterScript()) || !File.Exists(ModScript())) { strip.Note("help.mm", "fail.update"); return; }
+                    string choice; bool toVer;
+                    Cursor = Cursors.WaitCursor;
+                    using (var f = new MasterModForm(MasterScript(), P.Gt5))
+                    {
+                        Cursor = Cursors.Default;
+                        f.ShowDialog(this);
+                        choice = f.Choice; toVer = f.NeedsVersion;
+                    }
+                    if (choice == null) return;
+                    if (GameRunning() || running) { strip.Note("help.mm", "fail.game"); return; }
+                    if (choice == "get") { RunMasterMod(toVer); return; }
+                    if (choice == "remove")
+                    {
+                        strip.Ask("mod.ask.remove", "mod.ask.remove.text", "addon.remove", "ask.keep", delegate
+                        {
+                            if (GameRunning() || running) { strip.Note("help.mm", "fail.game"); return; }
+                            RunMod(null);
+                        }, null);
+                        return;
+                    }
+                    var zd = new OpenFileDialog();
+                    zd.Filter = "Game mod (*.zip)|*.zip"; zd.Title = T.Get("help.mod");
+                    if (zd.ShowDialog(this) != DialogResult.OK || string.IsNullOrEmpty(zd.FileName)) return;
+                    RunMod(zd.FileName);
                     return;
                 }
                 if (what == "mod")
@@ -4371,7 +4543,9 @@ namespace Gt5Launcher
         // game_version.ps1 -To <version>: downloads Sony's updates (checked against gt5_updates.txt), installs them
         // through install_pkg.ps1, or puts the disc's version back; the game is then built for it, as after an update.
         string VersionScript() { return Path.Combine(P.Gt5, "scripts", "game_version.ps1"); }
-        void RunVersion(string ver)
+        void RunVersion(string ver) { RunVersion(ver, null); }
+        // then: run after the change instead of the build, with (it worked, the game still needs building).
+        void RunVersion(string ver, Action<bool, bool> then)
         {
             var j = new HelperJob { TitleKey = "ver.title", Script = VersionScript(), Log = "game_version", DoneKey = "ver.done", AutoHide = false };
             j.Args.Add("-To"); j.Args.Add(ver);
@@ -4398,8 +4572,60 @@ namespace Gt5Launcher
             j.Ended = delegate (bool ok)
             {
                 status.Text = T.Get(ok ? "ver.done" : "ver.notdone");
-                RefreshModButton();
+                if (then != null) { then(ok, ok && needsBuild); return; }
                 if (ok && needsBuild) BuildForUpdate(0);
+            };
+            StartJob(j);
+        }
+
+        // Runs a once the strip is free (it is still showing the last job's end for a moment).
+        void WhenFree(int tries, Action a)
+        {
+            if (strip.Busy || running)
+            {
+                if (tries >= 40) return;
+                var t = new System.Windows.Forms.Timer { Interval = 300 };
+                t.Tick += delegate { t.Stop(); t.Dispose(); if (!IsDisposed) WhenFree(tries + 1, a); };
+                t.Start();
+                return;
+            }
+            a();
+        }
+
+        // The GT5 Master Mod in one go: the game to 2.11 when it isn't there (game_version.ps1), then master_mod.ps1 -Get
+        // (the newest zip for the game's ID from the mod's own site, installed by install_mod.ps1), then the build for 2.11.
+        string MasterScript() { return Path.Combine(P.Gt5, "scripts", "master_mod.ps1"); }
+        void RunMasterMod(bool toVersion)
+        {
+            if (toVersion)
+            {
+                RunVersion("02.11", delegate (bool ok, bool build)
+                {
+                    if (ok) WhenFree(0, delegate { RunMasterGet(build); });
+                    else if (build) BuildForUpdate(0);
+                });
+                return;
+            }
+            RunMasterGet(false);
+        }
+        void RunMasterGet(bool buildAfter)
+        {
+            var j = new HelperJob { TitleKey = "mm.title", Script = MasterScript(), Log = "master_mod", DoneKey = "mm.done", AutoHide = false };
+            j.Args.Add("-Get");
+            j.Explain = delegate (string l, bool worked)
+            {
+                if (worked) return null;
+                if (l.StartsWith("The game isn't at update 2.11")) return "mm.not211";
+                if (l.Contains("couldn't be reached") || l.StartsWith("Downloading the Master Mod didn't work") || l.StartsWith("The download isn't a zip")) return "mm.net";
+                if (l.StartsWith("Not enough free space")) return "ver.space";
+                if (l.StartsWith("This mod doesn't fit")) return "mod.nofit";
+                return null;
+            };
+            j.Ended = delegate (bool ok)
+            {
+                status.Text = T.Get(ok ? "mm.done" : "mm.notdone");
+                // The version changed for the mod: the game is built for it either way.
+                if (buildAfter) WhenFree(0, delegate { BuildForUpdate(0); });
             };
             StartJob(j);
         }
@@ -4435,8 +4661,8 @@ namespace Gt5Launcher
 
         // A game mod that is a zip of PDIPFS files (the GT5 Master Mod): install_mod.ps1 copies them over the game's
         // update data in GT5\hdd0 after checking that the zip fits the game, keeps what it replaces, and lists what
-        // it did in USRDIR\mod_installed.txt; that list is how the launcher knows a mod is installed.
-        FlatButton modButton;
+        // it did in USRDIR\mod_installed.txt; that list is how the launcher knows a mod is installed. Help > GT5 Master Mod
+        // (MasterModForm) has the buttons: the Master Mod itself, a zip of one's own, and removing it.
         string ModScript() { return Path.Combine(P.Gt5, "scripts", "install_mod.ps1"); }
         bool ModInstalled()
         {
@@ -4449,10 +4675,6 @@ namespace Gt5Launcher
             }
             catch { }
             return false;
-        }
-        void RefreshModButton()
-        {
-            if (modButton != null && !modButton.IsDisposed) modButton.Text = T.Get(ModInstalled() ? "help.modremove" : "help.mod");
         }
         // zip == null: remove the installed mod.
         void RunMod(string zip)
@@ -4471,7 +4693,6 @@ namespace Gt5Launcher
             };
             j.Ended = delegate (bool ok)
             {
-                RefreshModButton();
                 status.Text = T.Get(remove ? (ok ? "mod.removed" : "mod.notremoved") : (ok ? "mod.done" : "mod.notdone"));
             };
             StartJob(j);

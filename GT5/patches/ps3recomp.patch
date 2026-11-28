@@ -46551,7 +46551,7 @@ diff --git a/libs/hardware/wheel_host_win.c b/libs/hardware/wheel_host_win.c
 new file mode 100644
 --- /dev/null
 +++ b/libs/hardware/wheel_host_win.c
-@@ -0,0 +1,2037 @@
+@@ -0,0 +1,2112 @@
 +/*
 + * ps3recomp - the PC steering wheel behind the emulated G27 (see wheel.h)
 + *
@@ -47089,8 +47089,17 @@ new file mode 100644
 +        if (ff) c.score += 1;
 +        /* Force feedback on anything but a gamepad is a wheel base nearly always: a MOZA R5 Base calls
 +         * itself neither a driving device nor a wheel, and was passed over (a player, 24 Nov 2026). Pads'
-+         * rumble isn't DirectInput force feedback, but a pad that has it is still no wheel. */
-+        if (ff && GET_DIDEVICE_TYPE(di->dwDevType) != DI8DEVTYPE_GAMEPAD) c.score += 3;
++         * rumble isn't DirectInput force feedback, but a pad that has it is still no wheel. Nor is one
++         * that calls itself a joystick type with a vibration driver: a "4Axis 12Button USB Vibration
++         * Gamepad" (0583:A009) was taken for the wheel, and its driver crashed the game at start (#67).
++         * So a name that says pad, joystick, controller or vibration, and nothing about a wheel, gets
++         * no credit for force feedback. */
++        const int wheel_word = contains_ci(c.name, "wheel") || contains_ci(c.name, "driving") ||
++                               contains_ci(c.name, "racing") || contains_ci(c.name, "base");
++        const int pad_word = contains_ci(c.name, "pad") || contains_ci(c.name, "joystick") ||
++                             contains_ci(c.name, "controller") || contains_ci(c.name, "vibration") ||
++                             contains_ci(c.name, "rumble") || contains_ci(c.name, "stick");
++        if (ff && GET_DIDEVICE_TYPE(di->dwDevType) != DI8DEVTYPE_GAMEPAD && (wheel_word || !pad_word)) c.score += 3;
 +        /* Some wheels call themselves a joystick and have no force feedback (the
 +         * Genius Speed Wheel 3 Vibration): "wheel" in the name is enough. */
 +        if (contains_ci(c.name, "wheel") || contains_ci(c.name, "driving force"))
@@ -48396,6 +48405,10 @@ new file mode 100644
 +    }
 +}
 +
++static int  s_drv_dead;   /* a controller's driver crashed: the wheel is off for this session */
++static int  wheel_step_guarded(ULONGLONG now, ULONGLONG t_start, ULONGLONG* next_scan, int* said_none);
++static void wheel_driver_crashed(void);
++
 +static DWORD WINAPI wheel_thread(LPVOID unused)
 +{
 +    (void)unused;
@@ -48513,6 +48526,32 @@ new file mode 100644
 +    int said_none = 0;
 +    while (!s_stop) {
 +        const ULONGLONG now = GetTickCount64();
++        if (!s_drv_dead && !wheel_step_guarded(now, t_start, &next_scan, &said_none)) wheel_driver_crashed();
++        MSG msg;
++        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
++        Sleep(s_dev ? 1 : 20);
++    }
++    if (!s_drv_dead) {   /* a driver that crashed is not called again, not even to let it go */
++        dev_close("shutdown");
++        IDirectInput8_Release(s_di);
++    }
++    s_di = NULL;
++    if (s_hwnd) DestroyWindow(s_hwnd);
++    return 0;
++}
++
++/* One pass of the wheel thread: settings, looking for the wheel, reading it, its effects. Every call
++ * into a controller's driver happens in here. */
++static void wheel_step(ULONGLONG now, ULONGLONG t_start, ULONGLONG* next_scan_p, int* said_none_p)
++{
++    ULONGLONG next_scan = *next_scan_p;
++    int said_none = *said_none_p;
++    {
++        static int test_crash = -1;   /* PS3_WHEEL_TEST_CRASH=1: a crash here once, to check the guard below */
++        if (test_crash < 0) { const char* e = getenv("PS3_WHEEL_TEST_CRASH"); test_crash = e && *e == '1'; }
++        if (test_crash == 1 && now - t_start >= 3000) { test_crash = 0; *(volatile int*)(uintptr_t)0x10 = 1; }
++    }
++    {
 +        { static unsigned set_gen;
 +          if (set_gen != gt5_settings_gen()) { set_gen = gt5_settings_gen(); ffb_settings_follow(); } }
 +        if (!s_dev && now >= next_scan) {
@@ -48545,15 +48584,51 @@ new file mode 100644
 +            if (s_dev) ffb_sync();
 +            if (!s_dev) prev = 0;
 +        } else prev = 0;
-+        MSG msg;
-+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
-+        Sleep(s_dev ? 1 : 20);
 +    }
-+    dev_close("shutdown");
-+    IDirectInput8_Release(s_di);
-+    s_di = NULL;
-+    if (s_hwnd) DestroyWindow(s_hwnd);
-+    return 0;
++    *next_scan_p = next_scan;
++    *said_none_p = said_none;
++}
++
++/* A controller's own driver that crashes took the whole game down with it (#67: a "USB Vibration
++ * Gamepad" whose RFVibra264.dll writes to a bad address inside DirectInput, one second after start).
++ * The wheel thread's calls into drivers run under this guard instead: such a crash switches the wheel
++ * off for the rest of the session and the game carries on. */
++static DWORD s_guard_code;
++static void* s_guard_addr;
++static int wheel_guard_filter(EXCEPTION_POINTERS* ep)
++{
++    const DWORD code = ep->ExceptionRecord->ExceptionCode;
++    if (code == EXCEPTION_BREAKPOINT || code == EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
++    s_guard_code = code;
++    s_guard_addr = ep->ExceptionRecord->ExceptionAddress;
++    return EXCEPTION_EXECUTE_HANDLER;
++}
++static int wheel_step_guarded(ULONGLONG now, ULONGLONG t_start, ULONGLONG* next_scan, int* said_none)
++{
++    __try { wheel_step(now, t_start, next_scan, said_none); return 1; }
++    __except (wheel_guard_filter(GetExceptionInformation())) { return 0; }
++}
++static void wheel_driver_crashed(void)
++{
++    char mod[MAX_PATH] = "an unknown module";
++    HMODULE hm = NULL;
++    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                           (LPCSTR)s_guard_addr, &hm) && hm) {
++        char full[MAX_PATH];
++        if (GetModuleFileNameA(hm, full, MAX_PATH)) { const char* b = strrchr(full, '\\'); snprintf(mod, sizeof mod, "%s", b ? b + 1 : full); }
++    }
++    s_drv_dead = 1;
++    fprintf(stderr, "[wheel] a controller's driver crashed (code 0x%08lX in %s%s%s%s): the wheel is off for this session "
++                    "and the game carries on (PS3_WHEEL=off skips the wheel at start)\n",
++            (unsigned long)s_guard_code, mod, s_dev ? ", with \"" : "", s_dev ? s_name : "", s_dev ? "\" open" : "");
++    /* Its driver is in an unknown state: no more calls into any of them, not even to release them. */
++    s_dev = NULL;
++    s_has_ffb = 0;
++    memset(s_fx, 0, sizeof s_fx);
++    for (int x = 0; x < XD_COUNT; x++) { s_xd[x].dev = NULL; s_xd[x].ok = 0; }
++    memset(s_probe, 0, sizeof s_probe);
++    WheelInput none; memset(&none, 0, sizeof none); none.hat = -1;
++    publish(&none);
 +}
 +
 +int wheel_host_start(void)

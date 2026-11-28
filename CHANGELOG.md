@@ -9,6 +9,19 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 28 Nov 2026
 
+🏷️ Released as **v0.1.129**
+
+🧩 **The GT5 Master Mod is one button: Help > GT5 Master Mod > Install it** (thanks Arpadiam and Keduboneur78, on Discord)
+- Master Mod 2.0.1 came out today, and the launcher's *Install a game mod (.zip)* refused it for anyone who had copied a Master Mod into the game by hand: the button checks the zip's two original game files against the game, and a hand-copied mod had already replaced one of them.
+- The new window shows your game, the Master Mod you have and the newest one on the mod's site (gt5mm.gt-mod.site), and one button does the rest: it takes the game to update 2.11 if it isn't there (Sony's own updates, as *Game version and DLC* does), downloads the Master Mod made for your release of the game from the mod's site, installs it, and builds the game for 2.11 when the version changed. When a newer Master Mod is out, the button reads *Update to x.y.z*. *Remove it* and *From a zip...* (another mod, or a zip you downloaded yourself) are in the same window.
+- Installing over a Master Mod copied in by hand works now: the same version is recognised by its files, an older one by the zip's name (the game's ID and 2.11 in it, as the mod's own downloads are named), and the zip's original files are what *Remove it* puts back. A wrong region or version is still refused before anything changes.
+- Checked here on a European 2.11 stand-in: a fresh install, 2.0.0 to 2.0.1, a hand-copied 2.0.0 and 2.0.1, each followed by Remove (the game's files came back byte for byte), the wrong region refused, and the script's own download from the mod's site. Without the launcher: `GT5\scripts\master_mod.ps1 -Get`.
+
+🎮 **A gamepad with a vibration driver no longer crashes the game at start** (thanks OkurwaBobr, [#67](https://github.com/MormonFTP-hub/gt5-recomp/issues/67))
+- Since v0.1.113 the port took any controller with DirectInput force feedback that isn't marked a gamepad for a steering wheel (so wheel bases that don't call themselves a wheel are found). A "4Axis 12Button USB Vibration Gamepad" calls itself a joystick and has a vibration driver, so it was opened as the wheel, and its driver (RFVibra264.dll) crashed the whole game a second after Play.
+- A controller whose name says pad, joystick, controller or vibration, and nothing about a wheel, is no longer taken for one. And a controller driver that crashes on the wheel's thread now only switches the wheel off for that session, with a line in the log: the game carries on.
+- Checked here with a crash forced on the wheel's thread: the log has the line and the game kept running. Not tried with that gamepad.
+
 🏷️ Released as **v0.1.128**
 
 🚗 **Car reflections no longer turn into coloured noise in long sessions** (thanks SpaceBoi, on Discord)
