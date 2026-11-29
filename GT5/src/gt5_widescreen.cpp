@@ -23,14 +23,37 @@
 //
 // PS3_ASPECT or PS3_WINDOW_SIZE (play.bat) choose the shape. At 16:9, the default, nothing here
 // touches the game.
+//
+// Text clip boxes (GitHub #70). The 2D layer widens to both sides: its canvas is 1080 x shape wide and starts
+// at -(width - 1920) / 2 (2560 from -320 at 2560x1080), and its projection follows (x / 1280 - 0.75), so the
+// 16:9 menus stay centred. One thing the game places without that left edge: a box that clips its menu text
+// (a dialog's MessageBox::clip, a car's description in ScrolledWindow::clip). Those are not scissors. The
+// vector-font renderer fades every glyph against a rectangle in clip space in its vertex program: vertex
+// constants c[133] (left, right, top, bottom) and c[134] (how sharp each edge is) go to TEXCOORD2, and its
+// fragment program multiplies the glyph's alpha by them. The game makes c[133] as x / (width / 2) - 1
+// (Europe 1.00: 0x00A1BEA8 into its block at 0x0193E700 + 0x50, the canvas at *0x01941900: +0x00 left edge,
+// +0x08 width, +0x20 the box), which is only right while the canvas starts at 0, as it always did on a PS3.
+// Wider, the box lands a quarter of clip space left of its text at 21:9 (216 pixels in a 1080p frame) and
+// cuts the text at about half its width. Measured on Europe 1.00 at 2560x1080 in 1080p mode: the licence
+// centre's Information box c[133].xy = -0.4703, 0.0609 where its text and scroll bar are -0.2203, 0.3109;
+// the NSX's description -0.0563, 0.4281 for 0.1938, 0.6781.
+// So, wider than 16:9 only, before each draw (rsx_dispatch.c g_rsx_draw_constants_hook): a draw whose vertex
+// program is that font's (an ADD of c[133] and a MUL by c[134] into TEXCOORD2; no other GT5 program seen
+// reads c[133]) and whose c[133] holds a box, not the no-box value -1, 1, 1, -1, gets c[133].xy moved right
+// by the canvas's left edge in clip space, 1 - (16/9) / shape. The scissor boxes (placed right by the game),
+// the y edges and every other draw are left as they are, and every renderer gets the same constants.
+// GT5_TEXT_CLIP=0 leaves the game's boxes as they are.
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <algorithm>
 #include <initializer_list>
 #include <vector>
 
 #include "ppu_context.h"
+#include "rsx_dispatch.h"
 
 extern "C" unsigned char* vm_base;
 extern "C" float ps3_display_aspect(void);
@@ -319,6 +342,83 @@ Found find_shape_constants()
     return f;
 }
 
+// ---- the text clip boxes (see the top) ----------------------------------------------------------------------
+
+const uint32_t kClipBox = 133, kClipEdge = 134, kTextBounds = 128;   // the font's vertex constants
+const uint32_t kNoBox[4] = {0xBF800000u, 0x3F800000u, 0x3F800000u, 0xBF800000u};   // -1, 1, 1, -1
+float s_box_shift;                       // the canvas's left edge in clip space
+uint32_t s_box_done[4], s_bounds_done[4];   // c[133] as moved here last, and c[128] then (the text's own size)
+const rsx_dispatch* s_vp_rsx;            // the font test, kept for one program: its dispatcher, start slot and
+uint32_t s_vp_start = ~0u, s_vp_loads;   // how many program words had been loaded when it was made
+bool s_vp_font;
+unsigned s_box_logged;
+
+// The font's vertex program: an ADD reading c[133] (position - box) and a MUL by c[134] whose vector result
+// goes to output o[9] (TEXCOORD2). NV40 transform program words as rsx_vp_decompiler.c reads them: D1
+// const_src [12:21], vec_opcode [22:26] (2 MUL, 3 ADD); D0 vec_result [30]; D3 end [0], dst [2:6]; a
+// source's reg_type [0:1] is 3 for a constant (src0 = D2 [23:31] | D1 [0:7] << 9, src1 = D2 [6:22],
+// src2 = D3 [21:31] | D2 [0:5] << 11; a vector ADD reads src0 and src2).
+bool font_program(const rsx_dispatch* rsx)
+{
+    uint32_t loads = 0;   // every program word loaded counts on its window register (0x0B80..0x0BFC)
+    for (uint32_t m = 0x0B80u; m < 0x0C00u; m += 4u) loads += rsx->seen[m >> 2];
+    const uint32_t start = rsx_dsp_vp_start(rsx);
+    if (rsx == s_vp_rsx && start == s_vp_start && loads == s_vp_loads) return s_vp_font;
+    bool add = false, mul = false;
+    for (uint32_t i = start; i < RSX_DSP_VP_INSTR; i++) {
+        const uint32_t* w = &rsx->vp[i * 4u];
+        const uint32_t d0 = w[0], d1 = w[1], d2 = w[2], d3 = w[3];
+        const uint32_t op = (d1 >> 22) & 0x1Fu, csrc = (d1 >> 12) & 0x3FFu;
+        const bool c0 = ((((d2 >> 23) & 0x1FFu) | ((d1 & 0xFFu) << 9)) & 3u) == 3u;
+        const bool c1 = (((d2 >> 6) & 0x1FFFFu) & 3u) == 3u;
+        const bool c2 = ((((d3 >> 21) & 0x7FFu) | ((d2 & 0x3Fu) << 11)) & 3u) == 3u;
+        if (op == 3u && csrc == kClipBox && (c0 || c2)) add = true;
+        if (op == 2u && csrc == kClipEdge && (c0 || c1) && ((d0 >> 30) & 1u) && ((d3 >> 2) & 0x1Fu) == 9u) mul = true;
+        if (d3 & 1u) break;
+    }
+    s_vp_rsx = rsx; s_vp_start = start; s_vp_loads = loads; s_vp_font = add && mul;
+    return s_vp_font;
+}
+
+void text_clip_hook(rsx_dispatch* rsx)
+{
+    uint32_t* box = rsx->constants[kClipBox];
+    if (!memcmp(box, kNoBox, sizeof kNoBox)) return;               // no box: the whole screen
+    const uint32_t* bounds = rsx->constants[kTextBounds];
+    if (!memcmp(box, s_box_done, 16) && !memcmp(bounds, s_bounds_done, 16)) return;   // moved already
+    float v[4];
+    memcpy(v, box, sizeof v);
+    for (float f : v)
+        if (!(fabsf(f) <= 4.0f)) return;                           // not a box (or NaN)
+    if (!(v[0] < v[1]) || !(v[3] < v[2])) return;                  // left < right, bottom < top
+    if (!font_program(rsx)) return;
+    const float was0 = v[0], was1 = v[1];
+    v[0] += s_box_shift;
+    v[1] += s_box_shift;
+    memcpy(box, v, 2 * sizeof(float));
+    memcpy(s_box_done, box, 16);
+    memcpy(s_bounds_done, bounds, 16);
+    rsx->const_gen++;
+    if (s_box_logged < 4) {
+        s_box_logged++;
+        fprintf(stderr, "[widescreen] text clip box x %.4f..%.4f -> %.4f..%.4f (y %.4f..%.4f kept)%s\n", was0, was1,
+                v[0], v[1], v[3], v[2], s_box_logged == 4 ? " (no more of these lines)" : "");
+    }
+}
+
+void text_clip_install(float aspect)
+{
+    const char* e = getenv("GT5_TEXT_CLIP");
+    if (e && e[0] == '0') {
+        fprintf(stderr, "[widescreen] text clip boxes left as the game places them (GT5_TEXT_CLIP=0)\n");
+        return;
+    }
+    s_box_shift = 1.0f - (16.0f / 9.0f) / aspect;
+    if (!(s_box_shift > 0.001f)) return;
+    g_rsx_draw_constants_hook = text_clip_hook;
+    fprintf(stderr, "[widescreen] text clip boxes moved by the canvas's left edge, %.4f of clip space\n", s_box_shift);
+}
+
 void gt5_widescreen_apply()
 {
     const Found f = find_shape_constants();
@@ -341,6 +441,7 @@ void gt5_widescreen_apply()
     wr32(f.screen, bits);
     for (uint32_t i = 0; i < f.n_view; i++) wr32(f.view[i], bits);
     fprintf(stderr, "[widescreen] game shape %.4f (16:9 is 1.7778): %u constants set\n", aspect, 1u + f.n_view);
+    text_clip_install(aspect);
 }
 
 const int s_registered = (ps3_on_loaded(gt5_widescreen_apply), 0);

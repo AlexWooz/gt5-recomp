@@ -9,6 +9,13 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 29 Nov 2026
 
+🏷️ Released as **v0.1.135**
+
+📐 **Ultrawide: menu text is no longer cut off at half its width** (thanks TacticalTurtleneck, [#70](https://github.com/MormonFTP-hub/gt5-recomp/issues/70))
+- At 21:9 a car's description in the dealerships, the Information dialogs and the Tuning Shop's dialogs cut their text off along a vertical line. Those boxes aren't scissors: GT5's font fades each letter against a box in its vertex program, and the game makes that box from the menu canvas's width without its left edge. On a PS3 the canvas always started at 0; told the screen is wider, it starts left of the picture (at -320 for 2560x1080), so the box sat a quarter of the screen left of its text.
+- Wider than 16:9 only, the font's box is moved by the canvas's left edge before each draw (the font is found by its vertex program; nothing else reads that box). Every renderer gets the same correction. `GT5_TEXT_CLIP=0` turns it off; at 16:9 nothing changes.
+- Found by an AI helper; checked here on Europe 1.00 at 2560x1080: the NSX '91 description, the Licence Centre and Dealerships Information dialogs are whole, and the picture check passes at 16:9. Not tried on 2.11 + Master Mod (the reporter's game) or with Vulkan.
+
 🏷️ Released as **v0.1.134**
 
 💨 **Big smoke and dust clouds no longer turn into lines (DirectX 12)** (thanks How3010 and TacticalTurtleneck, [#62](https://github.com/MormonFTP-hub/gt5-recomp/issues/62))

@@ -6,6 +6,7 @@ the launcher's Updates page shows the newest one's notes.
 
 | Version | Date | What changed |
 |---|---|---|
+| [v0.1.135](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.135) | 29 Nov 2026 | Ultrawide: menu text is no longer cut off at half its width (#70) |
 | [v0.1.134](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.134) | 29 Nov 2026 | Big smoke and dust clouds no longer turn into lines on DirectX 12 (#62) |
 | [v0.1.133](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.133) | 29 Nov 2026 | The bumper view's rear-view mirror shows on DirectX 12 again (#68) |
 | [v0.1.132](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.132) | 29 Nov 2026 | Xbox symbols show X for Square (#69); a G923 through G HUB gets its clutch pedal (#62) |

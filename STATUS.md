@@ -134,6 +134,7 @@ performance matters more than the graphics card.
 
 The last few days; the full history since 1 November is in [CHANGELOG.md](CHANGELOG.md).
 
+- **29 Nov 2026 (evening):** at 21:9 and wider, menu text (car descriptions, Information and Tuning Shop dialogs) is no longer cut off at half its width (#70) (v0.1.135).
 - **29 Nov 2026 (afternoon):** big smoke and dust clouds no longer turn into lines on DirectX 12 (#62) (v0.1.134).
 - **29 Nov 2026 (later):** the bumper view's rear-view mirror shows on DirectX 12 again (#68) (v0.1.133).
 - **29 Nov 2026:** with Xbox button symbols, Square shows X too (#69); a PlayStation G923 set up through G HUB gets its clutch pedal (#62) (v0.1.132).

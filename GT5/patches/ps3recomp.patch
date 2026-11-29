@@ -18445,7 +18445,7 @@ diff --git a/libs/input/cellPad.h b/libs/input/cellPad.h
 diff --git a/libs/video/rsx_dispatch.c b/libs/video/rsx_dispatch.c
 --- a/libs/video/rsx_dispatch.c
 +++ b/libs/video/rsx_dispatch.c
-@@ -46,6 +46,18 @@
+@@ -46,6 +46,21 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include "ps3emu/log_first.h"
@@ -18461,10 +18461,13 @@ diff --git a/libs/video/rsx_dispatch.c b/libs/video/rsx_dispatch.c
 + * (GT5/src/gt5_glyphs.cpp: the button symbols painted over in guest memory, so every renderer draws them).
 + * NULL unless that is in use, so a draw costs one load. */
 +void (*g_rsx_draw_textures_hook)(const rsx_dispatch* rsx) = 0;
++/* [textclip] Called just after it, before the sink sees the draw: a title's correction of a vertex constant
++ * (GT5/src/gt5_widescreen.cpp: the text clip boxes in a picture wider than 16:9, GitHub #70). NULL at 16:9. */
++void (*g_rsx_draw_constants_hook)(rsx_dispatch* rsx) = 0;
  
  #define M_DMA_COLOR1            0x018C
  #define M_DMA_COLOR0            0x0194
-@@ -251,6 +263,7 @@
+@@ -251,6 +266,7 @@
      if (count > max_words)
          count = max_words;
      memcpy(rsx->constants, words, count * sizeof(u32));
@@ -18472,7 +18475,7 @@ diff --git a/libs/video/rsx_dispatch.c b/libs/video/rsx_dispatch.c
  }
  
  /* Every NV4097_SET_VERTEX_DATA* variant writes the same constant ("current")
-@@ -323,6 +336,25 @@
+@@ -323,6 +339,25 @@
      }
      rsx->seen[idx]++;
      rsx->regs[idx] = arg;
@@ -18498,7 +18501,7 @@ diff --git a/libs/video/rsx_dispatch.c b/libs/video/rsx_dispatch.c
      if ((method >= 0x1500 && method < 0x1A00) || (method >= 0x1E40 && method < 0x1E80) ||
          (method >= 0x0A80 && method < 0x0B00))
          vtx_const_fold(rsx, method, arg);
-@@ -366,8 +398,10 @@
+@@ -366,8 +401,10 @@
      if (method >= M_VP_UPLOAD_CONST && method < M_VP_UPLOAD_CONST + 32 * 4) {
          const u32 word = (method - M_VP_UPLOAD_CONST) >> 2;
          const u32 slot = rsx->regs[M_VP_UPLOAD_CONST_ID >> 2] + (word >> 2);
@@ -18510,17 +18513,19 @@ diff --git a/libs/video/rsx_dispatch.c b/libs/video/rsx_dispatch.c
          /* RSX_CONST_LOG=<lo>,<hi>: every transform-constant upload into that
           * slot range (first 400) -- what a shader's constants really were. */
          { static int lo = -2, hi = 0, n = 0;
-@@ -390,6 +424,9 @@
+@@ -390,6 +427,11 @@
              rsx->in_begin_end = 1;
              rsx->current_primitive = arg;
              rsx->inline_len = 0;
 +            s_cull_idx_count = s_cull_arr_count = 0;
 +            if (g_rsx_draw_textures_hook)
 +                g_rsx_draw_textures_hook(rsx);
++            if (g_rsx_draw_constants_hook)
++                g_rsx_draw_constants_hook(rsx);
              if (rsx->sink.begin)
                  rsx->sink.begin(rsx->sink.user, rsx, arg);
          } else {
-@@ -400,9 +437,19 @@
+@@ -400,9 +442,19 @@
              if (rsx->inline_len && rsx->sink.inline_array)
                  rsx->sink.inline_array(rsx->sink.user, rsx,
                                         rsx->inline_data, rsx->inline_len);
@@ -18541,7 +18546,7 @@ diff --git a/libs/video/rsx_dispatch.c b/libs/video/rsx_dispatch.c
          }
          break;
  
-@@ -435,12 +482,14 @@
+@@ -435,12 +487,14 @@
          break;
  
      case M_VB_VERTEX_BATCH:
@@ -18556,7 +18561,7 @@ diff --git a/libs/video/rsx_dispatch.c b/libs/video/rsx_dispatch.c
          if (rsx->sink.draw_index_array)
              rsx->sink.draw_index_array(rsx->sink.user, rsx,
                                         arg & 0xFFFFFF, (arg >> 24) + 1);
-@@ -455,6 +504,49 @@
+@@ -455,6 +509,49 @@
  
      default:
          break;
@@ -18606,7 +18611,7 @@ diff --git a/libs/video/rsx_dispatch.c b/libs/video/rsx_dispatch.c
      }
  }
  
-@@ -554,6 +646,7 @@
+@@ -554,6 +651,7 @@
      out->offset    = rsx_dsp_reg(rsx, base) & 0x7FFFFFFFu;
      out->location  = (fmt & 3) == 2 ? RSX_LOCATION_MAIN : RSX_LOCATION_LOCAL;
      out->cubemap   = (fmt >> 2) & 1;
@@ -18614,7 +18619,7 @@ diff --git a/libs/video/rsx_dispatch.c b/libs/video/rsx_dispatch.c
      out->dimension = (fmt >> 4) & 0xF;
      out->format    = (fmt >> 8) & 0xFF;
      out->mipmaps   = fmt >> 16;
-@@ -582,6 +675,7 @@
+@@ -582,6 +680,7 @@
      out->offset    = rsx_dsp_reg(rsx, base + 0x00) & 0x7FFFFFFFu;   /* 31-bit offset, as above */
      out->location  = (fmt & 3) == 2 ? RSX_LOCATION_MAIN : RSX_LOCATION_LOCAL;
      out->cubemap   = (fmt >> 2) & 1;
@@ -18656,18 +18661,23 @@ diff --git a/libs/video/rsx_dispatch.h b/libs/video/rsx_dispatch.h
      u32 mipmaps;         /* level count                                     */
      u32 width, height;   /* from TEX_NPOT_SIZE (image rect)                 */
      u32 pitch;           /* bytes per row (TEX_SIZE1 [0:19]); 0 for po2     */
-@@ -269,6 +279,10 @@
+@@ -269,6 +279,15 @@
  } rsx_dsp_texture;
  void rsx_dsp_get_texture(const rsx_dispatch* rsx, u32 unit, rsx_dsp_texture* out);
  
 +/* Called at each BEGIN_END(prim) before the sink's begin, its textures set (GT5's button symbols,
 + * GT5/src/gt5_glyphs.cpp); NULL = nothing. */
 +extern void (*g_rsx_draw_textures_hook)(const rsx_dispatch* rsx);
++/* Called right after it, with the draw's programs and constants set: a title may correct a constant the
++ * game computed wrong for the shape it was told (GT5's text clip boxes wider than 16:9, GitHub #70,
++ * GT5/src/gt5_widescreen.cpp). It changes rsx->constants in place and bumps rsx->const_gen when it does;
++ * NULL = nothing. */
++extern void (*g_rsx_draw_constants_hook)(rsx_dispatch* rsx);
 +
  /* Vertex-texture units (NV4097_SET_VERTEX_TEXTURE_* at
   * 0x900 + unit*0x20). Transform-program TXL instructions use these for
   * per-instance placement and displacement data. */
-@@ -285,6 +299,7 @@
+@@ -285,6 +304,7 @@
      u32 format;
      u32 dimension;
      u32 cubemap;
