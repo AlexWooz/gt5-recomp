@@ -9,6 +9,13 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 29 Nov 2026
 
+🏷️ Released as **v0.1.134**
+
+💨 **Big smoke and dust clouds no longer turn into lines (DirectX 12)** (thanks How3010 and TacticalTurtleneck, [#62](https://github.com/MormonFTP-hub/gt5-recomp/issues/62))
+- With few particles GT5 draws smoke straight into the scene; with many it switches to a smaller, lower-resolution particle pass. That pass first copies the scene's depth into an ordinary colour picture, and each particle reads it back through a channel remap (the depth's top byte sits in the picture's alpha) to fade out where it meets the road or the ground. The DirectX 12 renderer read pictures the game had drawn itself with their channels as stored and ignored the remap, so the depth came out as a sawtooth and each particle survived only as thin horizontal lines across the screen.
+- A picture the game drew is now read through the remap the game asks for, as pictures loaded from memory already were (and as the Vulkan renderer already did). `LD_SURF_REMAP=0` turns it off.
+- Found by an AI helper; checked here on Toscana in a dust cloud: the low-resolution particle pictures went from one-row lines to whole clouds (0 lines left in 16 of them), and the picture check passes. Not tried with heavy tyre smoke on tarmac at 1080p.
+
 🏷️ Released as **v0.1.133**
 
 🪞 **The rear-view mirror is back in the bumper view (DirectX 12)** (thanks TacticalTurtleneck, [#68](https://github.com/MormonFTP-hub/gt5-recomp/issues/68))

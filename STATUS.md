@@ -134,6 +134,7 @@ performance matters more than the graphics card.
 
 The last few days; the full history since 1 November is in [CHANGELOG.md](CHANGELOG.md).
 
+- **29 Nov 2026 (afternoon):** big smoke and dust clouds no longer turn into lines on DirectX 12 (#62) (v0.1.134).
 - **29 Nov 2026 (later):** the bumper view's rear-view mirror shows on DirectX 12 again (#68) (v0.1.133).
 - **29 Nov 2026:** with Xbox button symbols, Square shows X too (#69); a PlayStation G923 set up through G HUB gets its clutch pedal (#62) (v0.1.132).
 - **28 Nov 2026 (night):** the Master Mod button and the game version window recognise 2.11 data copied in by hand without its PARAM.SFO (it read as 1.00) (v0.1.130).
