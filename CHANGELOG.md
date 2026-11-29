@@ -9,6 +9,12 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 29 Nov 2026
 
+🏷️ Released as **v0.1.133**
+
+🪞 **The rear-view mirror is back in the bumper view (DirectX 12)** (thanks TacticalTurtleneck, [#68](https://github.com/MormonFTP-hub/gt5-recomp/issues/68))
+- GT5 draws the bumper view's mirror into the scene first, in a small window at the top centre, then clears only that rectangle's depth to the near plane (the value 0), so the main view drawn after it can't cover it. The DirectX 12 renderer read a depth-clear value of 0 as "never set" and cleared to the far plane instead, so the main view painted over the whole mirror. The value is now read as the game wrote it, as the Vulkan renderer (which always showed the mirror) already did. Same on the disc version and on 2.xx; it isn't a Master Mod feature.
+- Found by an AI helper on Europe 2.11 + Master Mod 2.0.1 and Europe 1.00; checked here: the mirror shows at the top centre in a 1.00 race, and the picture check passes. Not tried at 21:9 or on 2.11 with the fix.
+
 🏷️ Released as **v0.1.132**
 
 🎮 **Xbox button symbols: Square shows X too** (thanks daijingwen477-byte, [#69](https://github.com/MormonFTP-hub/gt5-recomp/issues/69))

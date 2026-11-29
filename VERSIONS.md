@@ -6,6 +6,7 @@ the launcher's Updates page shows the newest one's notes.
 
 | Version | Date | What changed |
 |---|---|---|
+| [v0.1.133](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.133) | 29 Nov 2026 | The bumper view's rear-view mirror shows on DirectX 12 again (#68) |
 | [v0.1.132](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.132) | 29 Nov 2026 | Xbox symbols show X for Square (#69); a G923 through G HUB gets its clutch pedal (#62) |
 | [v0.1.131](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.131) | 29 Nov 2026 | Every release also has a .zip with all of the port's files (for RecompLauncher) |
 | [v0.1.130](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.130) | 28 Nov 2026 | Master Mod button: 2.11 data copied in by hand without its PARAM.SFO no longer reads as 1.00 |
