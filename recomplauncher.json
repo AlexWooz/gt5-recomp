@@ -1,0 +1,9 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "GT5 Recomp",
+  "repo": "MormonFTP-hub/gt5-recomp",
+  "start": {
+    "program": ["GT5-Installer.bat"]
+  }
+}

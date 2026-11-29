@@ -7,6 +7,15 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 > or repeated frames (fixed on 4 Nov and 9 Nov), so treat them as rough before-and-after comparisons.
 > From 9 Nov on, numbers are the game's own frames.
 
+## 29 Nov 2026
+
+🏷️ Released as **v0.1.131**
+
+📦 **Every release now also has a .zip with all of the port's files** (asked for by RecompLauncher's review)
+- Until now a release's only download was `GT5-Installer.bat`, which fetches the port's code from GitHub itself. RecompLauncher, the PC store for recompiled games, installs a release from a `.zip` and could not use a lone script. Each release now also carries `GT5-Recomp-<version>-Windows-x64.zip`: the installer together with every file of this repository at that version (code and scripts only, as ever: nothing from the game, no keys, no ready-made `gt5.exe`).
+- `recomplauncher.json` (new, at the top of the repository and of the zip) tells RecompLauncher which file to start: the installer. The game is still built on your PC from your own disc, and the installer and updates work as before.
+- For everyone else nothing changes: `GT5-Installer.bat` is still the download to use. Not tried in RecompLauncher itself yet.
+
 ## 28 Nov 2026
 
 🏷️ Released as **v0.1.130**

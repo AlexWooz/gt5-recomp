@@ -6,6 +6,7 @@ the launcher's Updates page shows the newest one's notes.
 
 | Version | Date | What changed |
 |---|---|---|
+| [v0.1.131](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.131) | 29 Nov 2026 | Every release also has a .zip with all of the port's files (for RecompLauncher) |
 | [v0.1.130](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.130) | 28 Nov 2026 | Master Mod button: 2.11 data copied in by hand without its PARAM.SFO no longer reads as 1.00 |
 | [v0.1.129](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.129) | 28 Nov 2026 | GT5 Master Mod in one button (Help > GT5 Master Mod); a vibration gamepad no longer crashes the game at start (#67) |
 | [v0.1.128](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.128) | 28 Nov 2026 | Car reflections no longer turn into coloured noise in long sessions (a full surface table reuses unused slots) |
