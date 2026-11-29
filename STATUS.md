@@ -134,6 +134,7 @@ performance matters more than the graphics card.
 
 The last few days; the full history since 1 November is in [CHANGELOG.md](CHANGELOG.md).
 
+- **29 Nov 2026:** with Xbox button symbols, Square shows X too (#69); a PlayStation G923 set up through G HUB gets its clutch pedal (#62) (v0.1.132).
 - **28 Nov 2026 (night):** the Master Mod button and the game version window recognise 2.11 data copied in by hand without its PARAM.SFO (it read as 1.00) (v0.1.130).
 - **28 Nov 2026 (evening):** the GT5 Master Mod is one button (launcher **Help** > **GT5 Master Mod** > **Install it**): the game goes to 2.11 if needed, the newest Master Mod for your release comes from the mod's own site and is installed, also over one copied in by hand (Master Mod 2.0.1 came out today); a gamepad with a vibration driver is no longer taken for a steering wheel, and a controller driver that crashes no longer takes the game with it (#67) (v0.1.129).
 

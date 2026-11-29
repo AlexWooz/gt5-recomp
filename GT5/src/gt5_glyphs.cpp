@@ -105,6 +105,9 @@ const Known kKnown[] = {
     { 0x6A857D6529BBBDF6ull, 36, 36, "Cross symbol", { { B_CROSS } } },
     { 0x29E451C2291E686Eull, 36, 36, "Circle symbol", { { B_CIRCLE } } },
     { 0xA2561DAA234DBD49ull, 36, 36, "Triangle symbol", { { B_TRIANGLE } } },
+    // Square ("Square Garage" on GT Mode's event screens, #69): read from guest memory next to the Cross
+    // symbol (29 Nov 2026), the same size and format.
+    { 0x1039C39961BCDB83ull, 36, 36, "Square symbol", { { B_SQUARE } } },
     // Options > Hardware > Change Button Assignments: the controller picture, 460x720 DXT5 (the same layout
     // Project Tourline 5 measured on Prologue). Each cell is its button and a little around it; the d-pad arms'
     // and the face buttons' boxes overlap their neighbours', so the symbol goes in a box of its own there.

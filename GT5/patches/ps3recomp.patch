@@ -46551,7 +46551,7 @@ diff --git a/libs/hardware/wheel_host_win.c b/libs/hardware/wheel_host_win.c
 new file mode 100644
 --- /dev/null
 +++ b/libs/hardware/wheel_host_win.c
-@@ -0,0 +1,2112 @@
+@@ -0,0 +1,2128 @@
 +/*
 + * ps3recomp - the PC steering wheel behind the emulated G27 (see wheel.h)
 + *
@@ -47404,6 +47404,22 @@ new file mode 100644
 +    /* A pedal on a device of its own: not from the wheel's axes; xd_open maps that device's. */
 +    for (int p = 0; p < 3; p++) if (pedal_src(p) >= 0) s_map.pedal[p] = AX_NONE;
 +    pedals_settle(&s_map);
++    /* [clutch3] A clutch whose usual axis the wheel doesn't have, while a slider is free: Logitech G HUB gives a
++     * PlayStation G923 (046D:C266) its clutch on the first slider, not on Z (#62, 29 Nov 2026: "clutch none",
++     * axes X Y RZ S0). Not when PS3_WHEEL_PEDALS names the clutch, it has a device or a button of its own, the
++     * brake is missing (a two-pedal wheel, pedals_settle), or the slider is the throttle's or the brake's. A
++     * slider resting in the middle is still no clutch (dev_poll's rest check); one resting at either end is
++     * released there (pedal()). */
++    if (s_map.pedal[2] == AX_NONE && s_map.pedal[1] != AX_NONE && !pedal_named(2) && pedal_src(2) < 0 &&
++        s_map.pbtn[2] < 0) {
++        for (int a = AX_S0; a <= AX_S1; a++) {
++            if (!s_axis_present[a] || s_map.pedal[0] == a || s_map.pedal[1] == a) continue;
++            s_map.pedal[2] = a;
++            fprintf(stderr, "[wheel] no clutch axis where it usually is: the clutch is read from %s "
++                            "(PS3_WHEEL_PEDALS=clutch=none turns it off)\n", k_axis_name[a]);
++            break;
++        }
++    }
 +    s_rest_known = 0;
 +    s_rest_wait = 0;
 +    s_split = 0;

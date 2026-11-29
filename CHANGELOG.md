@@ -9,6 +9,16 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 29 Nov 2026
 
+🏷️ Released as **v0.1.132**
+
+🎮 **Xbox button symbols: Square shows X too** (thanks daijingwen477-byte, [#69](https://github.com/MormonFTP-hub/gt5-recomp/issues/69))
+- With *Button symbols* on Xbox, the *Garage* button on GT Mode's event screens still showed the PlayStation Square. The symbols are swapped picture by picture, and the list had Cross, Circle and Triangle but not Square's picture: it is added (read from the game's memory next to the Cross symbol, the same size and format).
+- Checked here: the picture is recognised and swapped on Europe 1.00. Not looked at on the event screen itself.
+
+🏎️ **A G923 (PlayStation) set up through G HUB gets its clutch pedal** (thanks How3010, [#62](https://github.com/MormonFTP-hub/gt5-recomp/issues/62))
+- G HUB reports that wheel's clutch on a slider axis, and the port only looked for it where Logitech usually puts it (Z), so the log said `clutch none` and the pedal did nothing. When the usual axis isn't there, the clutch is now read from a free slider; the log says so. A slider resting in the middle is still no clutch, and `PS3_WHEEL_PEDALS=clutch=none` turns it off.
+- Not tried with a G923 here.
+
 🏷️ Released as **v0.1.131**
 
 📦 **Every release now also has a .zip with all of the port's files** (asked for by RecompLauncher's review)
