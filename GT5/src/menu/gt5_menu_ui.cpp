@@ -26,6 +26,8 @@ extern "C" int gt5_freecam_set(int on);
 extern "C" int gt5_freecam_found(void);
 // [outfov] GT5/src/gt5_cockpit.cpp
 extern "C" int gt5_outside_fov_found(void);
+// [csteady] GT5/src/gt5_cockpit.cpp
+extern "C" int gt5_cockpit_steady_found(void);
 
 namespace gt5m {
 
@@ -62,6 +64,27 @@ const gt5_setting_def k_outside_fov_row = {
     "Bumper, roof and chase views. The cockpit view has its own row.",
     "保险杠、车顶和追尾视角。车内视角另有设置。",
     NULL, NULL, 0, 0, 0, 0, NULL, k_ch_outside_fov, (int)(sizeof k_ch_outside_fov / sizeof k_ch_outside_fov[0]) };
+
+// [csteady] The cockpit view's head movement and level horizon, under its seat height on the Game page.
+// Not in the settings registry: PS3_COCKPIT_HEAD and PS3_COCKPIT_LEVEL in settings.bat, read by
+// gt5_cockpit.cpp at once. Shown only when the executable has the in-car camera they need.
+const gt5_choice k_ch_cockpit_head[] = {    /* (launcher) chead */
+    { "",   "As in the game", "游戏原样", 0 },
+    { "75", "75 %", NULL, 0 }, { "50", "50 %", NULL, 0 }, { "25", "25 %", NULL, 0 },
+    { "0",  "None", "无", 0 },
+};
+const gt5_setting_def k_cockpit_steady_rows[] = {
+    { "PS3_COCKPIT_HEAD", GT5_SET_CHOICE, GT5_APPLY_LIVE, GT5_PAGE_GAME, 0, "",
+      "Cockpit view: head movement", "车内视角：头部晃动",
+      "How much the driver's head moves with braking, corners and bumps.",
+      "刹车、过弯和颠簸时驾驶员头部的晃动幅度。",
+      NULL, NULL, 0, 0, 0, 0, NULL, k_ch_cockpit_head, (int)(sizeof k_ch_cockpit_head / sizeof k_ch_cockpit_head[0]) },
+    { "PS3_COCKPIT_LEVEL", GT5_SET_BOOL, GT5_APPLY_LIVE, GT5_PAGE_GAME, 0, "",
+      "Cockpit view: keep the horizon level", "车内视角：保持地平线水平",
+      "The view turns with the car but never tilts sideways.",
+      "视角随车转动，但不会左右倾斜。",
+      "1", "", 0, 0, 0, 0, NULL, NULL, 0 },
+};
 
 // The launcher's colours (GT5Launcher.cs, class Look), so the two look like one program.
 const ImVec4 kBg(14 / 255.f, 16 / 255.f, 22 / 255.f, 0.97f);
@@ -792,6 +815,8 @@ void settings_page(int page, const PadEdges& pad)
         setting_row(d, pad);
         if (!strcmp(d->key, "PS3_COCKPIT_FOV") && gt5_outside_fov_found())   // [outfov] next to the cockpit's
             setting_row(&k_outside_fov_row, pad);
+        if (!strcmp(d->key, "PS3_COCKPIT_HEIGHT") && gt5_cockpit_steady_found())   // [csteady]
+            for (const gt5_setting_def& r : k_cockpit_steady_rows) setting_row(&r, pad);
     }
     if (page == GT5_PAGE_GAME && gt5_freecam_found())        // [freecam]
         for (const gt5_setting_def& d : k_freecam_rows) setting_row(&d, pad);

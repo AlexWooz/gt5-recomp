@@ -495,19 +495,22 @@ the size it draws at. This works on the European release (BCES00569, disc 01.00)
 the picture stays 16:9 for now, and `logs\play.err` says so in a `[widescreen]` line.
 
 <a id="cockpit-view"></a>
-**Q: Can I widen the cockpit view, or move the seat?**
+**Q: Can I widen the cockpit view, move the seat, or stop it tilting and shaking?**
 
 **A: Yes, new: the [launcher](#launcher)'s Game page, under Camera.** On a PS3 the view from
 the driver's seat is fixed: GT5 shows every car's cockpit at 52.4° from the top of the screen to the
 bottom, with the eye where the car's own data puts the driver. The port can widen (or narrow) that view
-and move the eye forward, back, up or down. These three change only the cockpit view: the chase, bumper
-and roof views and the menus stay as they are. All are off by default, and then nothing changes.
+and move the eye forward, back, up or down, and keep the horizon level. These change only the cockpit
+view: the chase, bumper and roof views and the menus stay as they are. All are off by default, and then
+nothing changes.
 
 | In `play.bat` (or `settings.bat`) | What you get |
 |---|---|
 | `set "PS3_COCKPIT_FOV=20"` | the cockpit view 20° wider, top to bottom (72.4° instead of 52.4°; the sides widen with it); negative is narrower |
 | `set "PS3_COCKPIT_SEAT=10"` | the eye 10 cm further forward, toward the windscreen; negative moves it back |
 | `set "PS3_COCKPIT_HEIGHT=5"` | the eye 5 cm higher; negative is lower |
+| `set "PS3_COCKPIT_LEVEL=1"` | the horizon stays level: the view turns with the car but never tilts sideways (the cockpit around you tilts instead, as with "horizon lock" in other racing games). That also takes out the sideways shake over bumps and kerbs; hills and braking still move the view up and down |
+| `set "PS3_COCKPIT_HEAD=0"` | none of the driver's head movement under braking and in corners (`50` keeps half; unset keeps all of it). It's small in GT5: most of what tilts and shakes the cockpit view is the car body, which `PS3_COCKPIT_LEVEL` takes care of |
 | `set "PS3_OUTSIDE_FOV=20"` | the bumper, roof and chase views 20° wider; negative is narrower (since v0.1.117) |
 
 `logs\play.err` has a `[cockpit]` line with the game's number and the new one. The in-car camera is found
@@ -1211,7 +1214,7 @@ so the launcher's settings win. Some useful ones:
 | `PAD_BACKGROUND=1` | The pad keeps working when another window has focus. |
 | `PS3_WHEEL=off` | Don't look for a steering wheel. The other `PS3_WHEEL_*` settings are in the [FAQ](#faq). |
 | `PS3_MOUSE_STEER=1` | Steer with the mouse in races (left button throttle, right brake). Its other settings are under [Mouse steering](#mouse-steering). |
-| `PS3_COCKPIT_FOV=20` | The cockpit view 20° wider (negative: narrower); `PS3_COCKPIT_SEAT` and `PS3_COCKPIT_HEIGHT` move the eye (cm forward, cm up). See [Cockpit view](#cockpit-view). |
+| `PS3_COCKPIT_FOV=20` | The cockpit view 20° wider (negative: narrower); `PS3_COCKPIT_SEAT` and `PS3_COCKPIT_HEIGHT` move the eye (cm forward, cm up); `PS3_COCKPIT_LEVEL=1` keeps its horizon level; `PS3_COCKPIT_HEAD` is the share of head movement kept (0-100). See [Cockpit view](#cockpit-view). |
 | `PS3_OUTSIDE_FOV=20` | The bumper, roof and chase views 20° wider (negative: narrower). See [Cockpit view](#cockpit-view). |
 | `PS3_USER_NAME=Jess` | The player's name in GT Life and races, up to 16 characters, instead of "User". See [Player name](#player-name). |
 | `LD_VX_RUN=0` | Vertices are converted the way they were before 25 Nov (slower, same result); `2` converts both ways and counts differences in the `[vertex-run]` log line. |

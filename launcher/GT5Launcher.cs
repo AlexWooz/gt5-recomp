@@ -419,6 +419,11 @@ namespace Gt5Launcher
             { "cheight", new[] { "Seat height", "座椅高度" } },
             { "cheight.up", new[] { "{0} cm higher", "升高 {0} 厘米" } },
             { "cheight.down", new[] { "{0} cm lower", "降低 {0} 厘米" } },
+            { "chead", new[] { "Head movement", "头部晃动" } },
+            { "chead.help", new[] { "How much the driver's head moves with braking, corners and bumps.", "刹车、过弯和颠簸时驾驶员头部的晃动幅度。" } },
+            { "chead.none", new[] { "None", "无" } },
+            { "clevel", new[] { "Keep the horizon level", "保持地平线水平" } },
+            { "clevel.help", new[] { "The cockpit view turns with the car but never tilts sideways.", "车内视角随车转动，但不会左右倾斜。" } },
             // Controls
             { "triggers", new[] { "Triggers", "扳机键" } },
             { "triggers.drive", new[] { "Throttle and brake", "油门和刹车" } },
@@ -748,6 +753,7 @@ namespace Gt5Launcher
             new[] { "PS3_MOUSE_STEER", "" }, new[] { "PS3_MOUSE_STEER_SENS", "" }, new[] { "PS3_MOUSE_STEER_CENTER", "" },
             new[] { "PS3_KEYS", "" },
             new[] { "PS3_COCKPIT_FOV", "" }, new[] { "PS3_COCKPIT_SEAT", "" }, new[] { "PS3_COCKPIT_HEIGHT", "" },
+            new[] { "PS3_COCKPIT_HEAD", "" }, new[] { "PS3_COCKPIT_LEVEL", "" },
             new[] { "PS3_OUTSIDE_FOV", "" }, new[] { "PS3_USER_NAME", "" },
         };
         // True when there was no settings.bat yet: the launcher's first start on this install.
@@ -3751,6 +3757,10 @@ namespace Gt5Launcher
             y = AddCombo(p, "ofov", "ofov.help", "PS3_OUTSIDE_FOV", CockpitChoices(new[] { -10, -5, 5, 10, 15, 20, 25, 30, 40 }, "cfov.wider", "cfov.narrower"), y);
             y = AddCombo(p, "cseat", "cseat.help", "PS3_COCKPIT_SEAT", CockpitChoices(new[] { -30, -20, -10, -5, 5, 10, 20, 30 }, "cseat.fwd", "cseat.back"), y);
             y = AddCombo(p, "cheight", null, "PS3_COCKPIT_HEIGHT", CockpitChoices(new[] { -10, -5, 5, 10 }, "cheight.up", "cheight.down"), y);
+            // The driver's head movement (percent kept, "" = all of the game's) and a level horizon (gt5_cockpit.cpp).
+            y = AddCombo(p, "chead", "chead.help", "PS3_COCKPIT_HEAD", new[] { new Choice("", T.Get("cockpit.game")), new Choice("75", "75 %"),
+                new Choice("50", "50 %"), new Choice("25", "25 %"), new Choice("0", T.Get("chead.none")) }, y);
+            y = AddCheck(p, "clevel", "clevel.help", "PS3_COCKPIT_LEVEL", "1", y + 4);
             y = AddCombo(p, "lang", "lang.help", "PS3_LANG", LangChoices(), y + 8);
             y = AddCheck(p, "intro", "intro.help", "PS3_SKIP_INTRO", "1", y + 4);
             // The player's name (PS3_USER_NAME, ps3recomp libs\system\cellUserInfo.c): "" = the game's "User".

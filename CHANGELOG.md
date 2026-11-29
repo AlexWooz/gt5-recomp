@@ -9,6 +9,13 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 29 Nov 2026
 
+🏷️ Released as **v0.1.136**
+
+🎥 **Cockpit view: keep the horizon level, and turn the head movement down** (thanks Arpadiam)
+- Two new settings on the launcher's Game page under Camera, and on the Game page of the F1 menu (they change while you race): **Keep the horizon level** (`PS3_COCKPIT_LEVEL=1`) and **Head movement** (`PS3_COCKPIT_HEAD`, the share kept: 75, 50, 25 % or none). Both are off by default, and then the camera is the game's.
+- Measured in races first: nearly all of the cockpit view's tilt and its sideways shake come from the car body the view is fixed to (up to 20-25° leaning on High Speed Ring's banking and in corners), not from the driver's head, which GT5 moves only a few tenths of a degree. Level horizon builds the view's "up" from the world's instead of the car's: the view keeps its direction, the tilt and the sideways shake measure 0.00°, and the cockpit around you leans instead (like "horizon lock" in other racing games). Hills and braking still move the view up and down.
+- Checked here on Europe 1.00 (Arcade, High Speed Ring, cockpit view): level on, head movement at none and at 50 % (the result lands halfway between, as it should), and the picture check with neither set. Not tried on 2.xx; the in-car camera is found by name, as for the cockpit field of view.
+
 🏷️ Released as **v0.1.135**
 
 📐 **Ultrawide: menu text is no longer cut off at half its width** (thanks TacticalTurtleneck, [#70](https://github.com/MormonFTP-hub/gt5-recomp/issues/70))

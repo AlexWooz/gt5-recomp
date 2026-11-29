@@ -3,9 +3,19 @@
 // PS3_COCKPIT_FOV     degrees added to the cockpit view's field of view, top to bottom (20 = 20 wider)
 // PS3_COCKPIT_SEAT    centimetres the eye moves forward (negative: back)
 // PS3_COCKPIT_HEIGHT  centimetres the eye moves up (negative: down)
-// All three are unset by default (play.bat, the launcher's Display page, the in-game menu), and then
-// nothing here touches the game: the wrapper is only put in the camera's way once one of them is set.
-// They follow the settings registry, so the menu changes them while a race runs.
+// PS3_COCKPIT_HEAD    percent of the driver's head movement kept (braking, cornering, bumps): 100 = the
+//                     game's, 0 = none; unset = 100
+// PS3_COCKPIT_LEVEL   1 = the horizon stays level: the view keeps its direction but never tilts sideways
+// The tilt and the shake come from the car body (the view is fixed to it, before InCarCamera); the head
+// movement InCarCamera adds is small (measured 29 Nov: a few tenths of a degree, a millimetre or two).
+// GT5's NoiseCamera never runs in a race, so there is nothing of it to turn down.
+// What is left once the horizon is level is the nose going up and down, and that is slow (hills, braking):
+// smoothing it over a few frames changed nothing measurable, so it is left as the game has it.
+// All are unset by default (play.bat, the launcher's Game page, the in-game menu), and then nothing here
+// touches the game: the wrapper is only put in the camera's way once one of them is set. They follow
+// the settings registry, so the menu changes them while a race runs.
+// GT5_COCKPIT_PROBE=1 wraps from the start and logs, every 300 frames of the cockpit view, how much the
+// view tilts and shakes before and after the game's head movement (and after the two settings above).
 //
 // GT5 builds each race camera from a chain of small camera objects (namespace GTCamera), owned by
 // GTCamera::CameraOnboard. The view from the driver's seat ends with GTCamera::InCarCamera, and its
@@ -75,6 +85,9 @@ const uint32_t kInCarFovyCode[] = {0x2F850001, 0x4C9E0020, 0xC0030368, 0xD004007
 float s_fov_extra;    // degrees
 float s_seat_fwd;     // metres
 float s_seat_up;      // metres
+float s_head = 1.0f;  // the share of the game's head movement kept
+bool s_level;         // keep the horizon level
+bool s_probe;         // GT5_COCKPIT_PROBE=1
 void (*s_apply)(ppu_context*);
 uint32_t s_opd;       // InCarCamera::apply's function descriptor; 0 = no in-car camera in this executable
 uint32_t s_code;      // the game's apply()
@@ -138,16 +151,17 @@ bool has_code(const uint32_t* words, int n)
     return false;
 }
 
-// InCarCamera's vtable entry for apply(): the function descriptor's guest address, or 0.
-uint32_t find_incar_apply_opd()
+// A camera class's vtable entry for apply(), by its type name ("N8GTCamera11InCarCameraE"): the function
+// descriptor's guest address, or 0.
+uint32_t find_apply_opd(const char* kName)
 {
-    static const char kName[] = "N8GTCamera11InCarCameraE";   // with its terminating zero
+    const size_t kLen = strlen(kName) + 1;   // with its terminating zero
     const unsigned char* lo = vm_base + kImageLo;
     const unsigned char* hi = vm_base + kImageHi;
-    for (const unsigned char* p = lo; p + sizeof kName <= hi; p++) {
+    for (const unsigned char* p = lo; p + kLen <= hi; p++) {
         p = (const unsigned char*)memchr(p, 'N', (size_t)(hi - p));
-        if (!p || p + sizeof kName > hi) break;
-        if (memcmp(p, kName, sizeof kName) != 0 || p[-1] != 0) continue;
+        if (!p || p + kLen > hi) break;
+        if (memcmp(p, kName, kLen) != 0 || p[-1] != 0) continue;
         const uint32_t name_ea = (uint32_t)(p - vm_base);
         // The type information object: {its own vtable, name, base class}; then the class's vtable:
         // {0, type information, virtual functions...}. apply() is the sixth function.
@@ -182,15 +196,161 @@ bool looks_like_apply(uint32_t code)
     return false;
 }
 
+// The eye's matrix in a camera state: rows right, up, back, position (x, y, z; each row 16 bytes).
+struct Eye {
+    float r[4][3];
+};
+
+void eye_read(uint32_t st, Eye& e)
+{
+    for (int row = 0; row < 4; row++)
+        for (int i = 0; i < 3; i++) e.r[row][i] = rdf(st + 0x10 * row + 4 * i);
+}
+
+void eye_write(uint32_t st, const Eye& e)
+{
+    for (int row = 0; row < 4; row++)
+        for (int i = 0; i < 3; i++) wrf(st + 0x10 * row + 4 * i, e.r[row][i]);
+}
+
+float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+void cross3(const float* a, const float* b, float* out)
+{
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+bool norm3(float* v)
+{
+    const float l = sqrtf(dot3(v, v));
+    if (!(l > 1e-6f)) return false;
+    v[0] /= l; v[1] /= l; v[2] /= l;
+    return true;
+}
+
+bool eye_sane(const Eye& e)
+{
+    for (int row = 0; row < 4; row++)
+        for (int i = 0; i < 3; i++)
+            if (!(e.r[row][i] == e.r[row][i]) || fabsf(e.r[row][i]) > 1e6f) return false;
+    const float lb = dot3(e.r[2], e.r[2]), lr = dot3(e.r[0], e.r[0]);
+    return lb > 0.9f && lb < 1.1f && lr > 0.9f && lr < 1.1f;
+}
+
+// Right and up again from "back" and a wanted right: square to each other, length 1, so that
+// right x up = back as in the game's own matrices. False (nothing changed) when they can't be.
+bool eye_square(Eye& e, const float* want_right)
+{
+    float back[3] = {e.r[2][0], e.r[2][1], e.r[2][2]};
+    if (!norm3(back)) return false;
+    const float d = dot3(want_right, back);
+    float right[3] = {want_right[0] - d * back[0], want_right[1] - d * back[1], want_right[2] - d * back[2]};
+    if (!norm3(right)) return false;
+    float up[3];
+    cross3(back, right, up);
+    for (int i = 0; i < 3; i++) { e.r[0][i] = right[i]; e.r[1][i] = up[i]; e.r[2][i] = back[i]; }
+    return true;
+}
+
+// GT5's world has y up. The sideways tilt (roll) and the nose up/down (pitch), in degrees.
+float eye_roll(const Eye& e) { return asinf(fmaxf(-1.0f, fminf(1.0f, e.r[0][1]))) * 57.29578f; }
+float eye_pitch(const Eye& e) { return asinf(fmaxf(-1.0f, fminf(1.0f, -e.r[2][1]))) * 57.29578f; }
+
+// GT5_COCKPIT_PROBE: per 300 frames of the cockpit view, the tilt and how much it moves frame to frame
+// (the shake), for the eye before the game's head movement, after it, and as finally used.
+struct ProbeStage {
+    double roll_sum, roll_sq, pitch_sum, pitch_sq, roll_step, pitch_step;
+    float last_roll, last_pitch;
+};
+struct Probe {
+    uint32_t st;
+    int n;
+    ProbeStage s[3];
+    double move_sum, move_max, up_y_sum;
+};
+
+void probe_add(ProbeStage& p, const Eye& e, int n)
+{
+    const float roll = eye_roll(e), pitch = eye_pitch(e);
+    p.roll_sum += roll; p.roll_sq += (double)roll * roll;
+    p.pitch_sum += pitch; p.pitch_sq += (double)pitch * pitch;
+    if (n) { p.roll_step += fabsf(roll - p.last_roll); p.pitch_step += fabsf(pitch - p.last_pitch); }
+    p.last_roll = roll; p.last_pitch = pitch;
+}
+
+void probe_frame(uint32_t st, const Eye& pre, const Eye& game, const Eye& used)
+{
+    static Probe pr;
+    static int lines;
+    if (lines >= 120) return;
+    if (pr.st != st) { memset(&pr, 0, sizeof pr); pr.st = st; }
+    probe_add(pr.s[0], pre, pr.n);
+    probe_add(pr.s[1], game, pr.n);
+    probe_add(pr.s[2], used, pr.n);
+    float d[3] = {game.r[3][0] - pre.r[3][0], game.r[3][1] - pre.r[3][1], game.r[3][2] - pre.r[3][2]};
+    const double m = sqrt((double)dot3(d, d));
+    pr.move_sum += m;
+    if (m > pr.move_max) pr.move_max = m;
+    pr.up_y_sum += pre.r[1][1];
+    if (++pr.n < 300) return;
+    static const char* const kName[3] = {"before", "game", "used"};
+    for (int k = 0; k < 3; k++) {
+        const ProbeStage& p = pr.s[k];
+        const double rm = p.roll_sum / pr.n, pm = p.pitch_sum / pr.n;
+        fprintf(stderr, "[cockpit-probe] %-6s roll %+6.2f (sd %5.2f, shake %.3f deg/frame)  pitch %+6.2f (sd %5.2f,"
+                        " shake %.3f deg/frame)\n", kName[k], rm, sqrt(fmax(0.0, p.roll_sq / pr.n - rm * rm)),
+                p.roll_step / (pr.n - 1), pm, sqrt(fmax(0.0, p.pitch_sq / pr.n - pm * pm)), p.pitch_step / (pr.n - 1));
+    }
+    fprintf(stderr, "[cockpit-probe] state 0x%08X: the game's head movement moves the eye %.3f m on average"
+                    " (most %.3f m); up row y %.3f; head %.0f %%, level %d\n",
+            st, pr.move_sum / pr.n, pr.move_max, pr.up_y_sum / pr.n, s_head * 100.0f, (int)s_level);
+    lines += 4;
+    memset(&pr, 0, sizeof pr);
+    pr.st = st;
+}
+
 void incar_apply(ppu_context* ctx)
 {
     const uint32_t self = (uint32_t)ctx->gpr[3];   // the InCarCamera
     const uint32_t st = (uint32_t)ctx->gpr[4];     // the camera state
+    const float head = s_head;                     // the menu can change these on another thread
+    const bool level = s_level, probe = s_probe;
+    Eye pre;
+    const bool steady = st && (head < 1.0f || level || probe);
+    if (steady) eye_read(st, pre);
     s_apply(ctx);
     while (g_trampoline_fn) {
         void (*tf)(void*) = g_trampoline_fn;
         g_trampoline_fn = nullptr;
         tf(ctx);
+    }
+
+    if (steady) {
+        // apply() turned and moved the eye for the driver's head; keep only part of that, then (level)
+        // take the sideways tilt out. Only for a matrix that looks like one, before and after.
+        Eye game, e;
+        eye_read(st, game);
+        e = game;
+        if (eye_sane(pre) && eye_sane(game)) {
+            bool changed = false;
+            if (head < 1.0f) {
+                for (int row = 0; row < 4; row++)
+                    for (int i = 0; i < 3; i++) e.r[row][i] = pre.r[row][i] + head * (game.r[row][i] - pre.r[row][i]);
+                changed = eye_square(e, e.r[0]);
+                if (!changed) e = game;
+            }
+            if (level) {
+                Eye l = e;
+                float* b = l.r[2];
+                // The same direction, with "right" level: right = world up x back (y up).
+                float right[3] = {b[2], 0.0f, -b[0]};
+                if (norm3(right) && dot3(right, l.r[0]) > 0.0f && eye_square(l, right)) { e = l; changed = true; }
+            }
+            if (changed) eye_write(st, e);
+            if (probe) probe_frame(st, pre, game, e);
+        }
     }
 
     if (st && (s_seat_fwd != 0.0f || s_seat_up != 0.0f)) {
@@ -241,8 +401,13 @@ void cockpit_refresh()
     float fov = setting_number("PS3_COCKPIT_FOV", -30.0f, 60.0f);
     const float fwd = setting_number("PS3_COCKPIT_SEAT", -100.0f, 100.0f) / 100.0f;
     const float up = setting_number("PS3_COCKPIT_HEIGHT", -50.0f, 50.0f) / 100.0f;
+    double head_pc = gt5_setting_float("PS3_COCKPIT_HEAD", 100.0);   // unset: all of the game's
+    if (!(head_pc == head_pc)) head_pc = 100.0;
+    const float head = (float)(head_pc < 0.0 ? 0.0 : head_pc > 100.0 ? 100.0 : head_pc) / 100.0f;
+    const bool level = gt5_setting_float("PS3_COCKPIT_LEVEL", 0.0) != 0.0;
+    const bool steady = head < 1.0f || level || s_probe;
     static bool said_none, said_fov;
-    if (fov == 0.0f && fwd == 0.0f && up == 0.0f && !s_wrapped) return;   // the game as it is
+    if (fov == 0.0f && fwd == 0.0f && up == 0.0f && !steady && !s_wrapped) return;   // the game as it is
     if (!s_opd || !s_apply) {
         if (!said_none) {
             said_none = true;
@@ -262,18 +427,20 @@ void cockpit_refresh()
                             " PS3_COCKPIT_FOV ignored\n");
         }
         fov = 0.0f;
-        if (fwd == 0.0f && up == 0.0f && !s_wrapped) return;
+        if (fwd == 0.0f && up == 0.0f && !steady && !s_wrapped) return;
     }
-    const bool changed = fov != s_fov_extra || fwd != s_seat_fwd || up != s_seat_up;
-    s_fov_extra = fov; s_seat_fwd = fwd; s_seat_up = up;
+    const bool changed = fov != s_fov_extra || fwd != s_seat_fwd || up != s_seat_up || head != s_head ||
+                         level != s_level;
+    s_fov_extra = fov; s_seat_fwd = fwd; s_seat_up = up; s_head = head; s_level = level;
     if (!s_wrapped) {
         // The descriptor's own address stands in for the function: the vtable call lands here.
         wr32(s_opd, s_opd);
         s_wrapped = true;
     }
     if (changed)
-        fprintf(stderr, "[cockpit] field of view %+.0f degrees, seat %+.0f cm forward, %+.0f cm up"
-                        " (in-car camera 0x%08X)\n", s_fov_extra, s_seat_fwd * 100.0f, s_seat_up * 100.0f, s_code);
+        fprintf(stderr, "[cockpit] field of view %+.0f degrees, seat %+.0f cm forward, %+.0f cm up, head movement"
+                        " %.0f %%, horizon %s (in-car camera 0x%08X)\n", s_fov_extra, s_seat_fwd * 100.0f,
+                s_seat_up * 100.0f, s_head * 100.0f, s_level ? "level" : "as in the game", s_code);
 }
 
 void cockpit_setting_changed(const char*, const char*, const char*, void*) { cockpit_refresh(); }
@@ -503,7 +670,9 @@ void gt5_cockpit_apply()
 {
     // Found once, when the game is loaded; the wrapper is registered under the descriptor's address
     // (which nothing calls until cockpit_refresh points the descriptor at itself).
-    const uint32_t opd = find_incar_apply_opd();
+    const char* probe = getenv("GT5_COCKPIT_PROBE");
+    s_probe = probe && probe[0] == '1';
+    const uint32_t opd = find_apply_opd("N8GTCamera11InCarCameraE");
     s_code = opd ? rd32(opd) : 0;
     if (opd && looks_like_apply(s_code)) {
         s_opd = opd;
@@ -516,6 +685,8 @@ void gt5_cockpit_apply()
     gt5_settings_on_change("PS3_COCKPIT_FOV", cockpit_setting_changed, nullptr);
     gt5_settings_on_change("PS3_COCKPIT_SEAT", cockpit_setting_changed, nullptr);
     gt5_settings_on_change("PS3_COCKPIT_HEIGHT", cockpit_setting_changed, nullptr);
+    gt5_settings_on_change("PS3_COCKPIT_HEAD", cockpit_setting_changed, nullptr);
+    gt5_settings_on_change("PS3_COCKPIT_LEVEL", cockpit_setting_changed, nullptr);
 
     outside_find();
     outside_refresh();
@@ -528,3 +699,6 @@ const int s_registered = (ps3_on_loaded(gt5_cockpit_apply), 0);
 
 // For the in-game menu: whether the outside views' field of view can be changed in this executable.
 extern "C" int gt5_outside_fov_found(void) { return s_ob_opd && s_ob_update ? 1 : 0; }
+
+// For the in-game menu: whether the cockpit view's head movement and level horizon can be set.
+extern "C" int gt5_cockpit_steady_found(void) { return s_opd && s_apply ? 1 : 0; }
