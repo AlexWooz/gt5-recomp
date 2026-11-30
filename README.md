@@ -510,6 +510,7 @@ nothing changes.
 | `set "PS3_COCKPIT_SEAT=10"` | the eye 10 cm further forward, toward the windscreen; negative moves it back |
 | `set "PS3_COCKPIT_HEIGHT=5"` | the eye 5 cm higher; negative is lower |
 | `set "PS3_COCKPIT_LEVEL=1"` | the horizon stays level: the view turns with the car but never tilts sideways (the cockpit around you tilts instead, as with "horizon lock" in other racing games). That also takes out the sideways shake over bumps and kerbs; hills and braking still move the view up and down |
+| `set "PS3_COCKPIT_LOOK=30"` | the cockpit view turns toward your steering, 30° at full lock and less as you straighten up ("look into turns", as in other racing games); it follows a wheel, [mouse steering](#mouse-steering) or the controller's left stick. Unset is off |
 | `set "PS3_COCKPIT_HEAD=0"` | none of the driver's head movement under braking and in corners (`50` keeps half; unset keeps all of it). It's small in GT5: most of what tilts and shakes the cockpit view is the car body, which `PS3_COCKPIT_LEVEL` takes care of |
 | `set "PS3_OUTSIDE_FOV=20"` | the bumper, roof and chase views 20° wider; negative is narrower (since v0.1.117) |
 
@@ -1214,7 +1215,7 @@ so the launcher's settings win. Some useful ones:
 | `PAD_BACKGROUND=1` | The pad keeps working when another window has focus. |
 | `PS3_WHEEL=off` | Don't look for a steering wheel. The other `PS3_WHEEL_*` settings are in the [FAQ](#faq). |
 | `PS3_MOUSE_STEER=1` | Steer with the mouse in races (left button throttle, right brake). Its other settings are under [Mouse steering](#mouse-steering). |
-| `PS3_COCKPIT_FOV=20` | The cockpit view 20° wider (negative: narrower); `PS3_COCKPIT_SEAT` and `PS3_COCKPIT_HEIGHT` move the eye (cm forward, cm up); `PS3_COCKPIT_LEVEL=1` keeps its horizon level; `PS3_COCKPIT_HEAD` is the share of head movement kept (0-100). See [Cockpit view](#cockpit-view). |
+| `PS3_COCKPIT_FOV=20` | The cockpit view 20° wider (negative: narrower); `PS3_COCKPIT_SEAT` and `PS3_COCKPIT_HEIGHT` move the eye (cm forward, cm up); `PS3_COCKPIT_LEVEL=1` keeps its horizon level; `PS3_COCKPIT_HEAD` is the share of head movement kept (0-100); `PS3_COCKPIT_LOOK=30` turns it toward the steering. See [Cockpit view](#cockpit-view). |
 | `PS3_OUTSIDE_FOV=20` | The bumper, roof and chase views 20° wider (negative: narrower). See [Cockpit view](#cockpit-view). |
 | `PS3_USER_NAME=Jess` | The player's name in GT Life and races, up to 16 characters, instead of "User". See [Player name](#player-name). |
 | `LD_VX_RUN=0` | Vertices are converted the way they were before 25 Nov (slower, same result); `2` converts both ways and counts differences in the `[vertex-run]` log line. |

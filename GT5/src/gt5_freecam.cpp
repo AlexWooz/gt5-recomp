@@ -682,3 +682,13 @@ extern "C" void gt5_freecam_pad(int connected, unsigned buttons, int lx, int ly,
     s_pad.store(v, std::memory_order_relaxed);
     s_pad_trig.store((unsigned)(l2 & 0xFF) | (unsigned)(r2 & 0xFF) << 8, std::memory_order_relaxed);
 }
+// [clook] The controller's left stick across, -1 (left) .. +1 (right), for the cockpit view's look into turns
+// (gt5_cockpit.cpp); 0 with no controller or while the menu has it.
+extern "C" float gt5_pad_steer(void)
+{
+    const uint64_t v = s_pad.load(std::memory_order_relaxed);
+    if (!(v & 1)) return 0.0f;
+    const int lx = (int)((v >> 24) & 0xFF);
+    const float s = (float)(lx - 128) / 127.0f;
+    return s < -1.0f ? -1.0f : (s > 1.0f ? 1.0f : s);
+}

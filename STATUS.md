@@ -134,6 +134,7 @@ performance matters more than the graphics card.
 
 The last few days; the full history since 1 November is in [CHANGELOG.md](CHANGELOG.md).
 
+- **29 Nov 2026 (late night):** the cockpit view can look into turns, following the steering (v0.1.137).
 - **29 Nov 2026 (night):** the cockpit view can keep its horizon level, and its head movement can be turned down (launcher Game page, F1 menu) (v0.1.136).
 - **29 Nov 2026 (evening):** at 21:9 and wider, menu text (car descriptions, Information and Tuning Shop dialogs) is no longer cut off at half its width (#70) (v0.1.135).
 - **29 Nov 2026 (afternoon):** big smoke and dust clouds no longer turn into lines on DirectX 12 (#62) (v0.1.134).

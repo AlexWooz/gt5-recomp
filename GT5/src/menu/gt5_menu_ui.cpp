@@ -73,6 +73,11 @@ const gt5_choice k_ch_cockpit_head[] = {    /* (launcher) chead */
     { "75", "75 %", NULL, 0 }, { "50", "50 %", NULL, 0 }, { "25", "25 %", NULL, 0 },
     { "0",  "None", "无", 0 },
 };
+const gt5_choice k_ch_cockpit_look[] = {    /* (launcher) clook */
+    { "",   "Off", "关", 0 },
+    { "10", "10°", NULL, 0 }, { "20", "20°", NULL, 0 }, { "30", "30°", NULL, 0 }, { "45", "45°", NULL, 0 },
+    { "60", "60°", NULL, 0 },
+};
 const gt5_setting_def k_cockpit_steady_rows[] = {
     { "PS3_COCKPIT_HEAD", GT5_SET_CHOICE, GT5_APPLY_LIVE, GT5_PAGE_GAME, 0, "",
       "Cockpit view: head movement", "车内视角：头部晃动",
@@ -84,6 +89,11 @@ const gt5_setting_def k_cockpit_steady_rows[] = {
       "The view turns with the car but never tilts sideways.",
       "视角随车转动，但不会左右倾斜。",
       "1", "", 0, 0, 0, 0, NULL, NULL, 0 },
+    { "PS3_COCKPIT_LOOK", GT5_SET_CHOICE, GT5_APPLY_LIVE, GT5_PAGE_GAME, 0, "",
+      "Cockpit view: look into turns", "车内视角：转弯时看向弯道",
+      "The view turns toward the steering, this far at full lock.",
+      "视角随转向转动，满舵时转到此角度。",
+      NULL, NULL, 0, 0, 0, 0, NULL, k_ch_cockpit_look, (int)(sizeof k_ch_cockpit_look / sizeof k_ch_cockpit_look[0]) },
 };
 
 // The launcher's colours (GT5Launcher.cs, class Look), so the two look like one program.

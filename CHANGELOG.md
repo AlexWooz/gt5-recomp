@@ -9,6 +9,12 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 29 Nov 2026
 
+🏷️ Released as **v0.1.137**
+
+👀 **Cockpit view: look into turns** (thanks Arpadiam)
+- A new setting on the launcher's Game page under Camera and on the Game page of the F1 menu: **Look into turns** (`PS3_COCKPIT_LOOK`, 10° to 60°). The cockpit view turns toward your steering, by that angle at full lock and less as you straighten up, like the head movement with mouse steering in Assetto Corsa Competizione, Live for Speed or rFactor 2. It follows a wheel, mouse steering or the controller's left stick, smoothed over a few frames, and turns about the view's own "up", so with **Keep the horizon level** on it stays level. Off by default.
+- Checked here on Europe 1.00 (Arcade, cockpit view, 45° with the horizon level): full left on the stick turns the view to the left door window, full right to the right one. The picture check passes with it off. Not tried with a real wheel or mouse steering, or on 2.xx.
+
 🏷️ Released as **v0.1.136**
 
 🎥 **Cockpit view: keep the horizon level, and turn the head movement down** (thanks Arpadiam)
