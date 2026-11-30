@@ -40428,7 +40428,121 @@ diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread
      pthread_mutex_lock(&info->finish_mutex);
      info->finished = 1;
      pthread_cond_signal(&info->finish_cond);
-@@ -436,8 +467,14 @@
+@@ -341,6 +372,113 @@
+ }
+ 
+ /* ---------------------------------------------------------------------------
++ * Host priority by guest priority or name (PS3_PPU_PRIO_MAP, Windows, off by default)
++ *
++ * Without it a guest thread runs ABOVE_NORMAL when its guest priority is below 256 (the audio and I/O
++ * pollers, see sys_ppu_thread_create) and NORMAL otherwise: two host levels for 0..3071. With
++ * PS3_PPU_PRIO_MAP=<rule>[,<rule>...] the first rule that matches a thread sets its host level instead:
++ *   <lo>-<hi>=<level>   guest priority lo..hi        <prio>=<level>   that one guest priority
++ *   <name>=<level>      the thread's name, exactly (any key that is not a number or a range)
++ * level is a THREAD_PRIORITY_* step: -2 lowest, -1 below normal, 0 normal, 1 above normal, 2 highest. A
++ * thread no rule matches keeps the rule above. Applied when a thread is created and, while a map is set,
++ * when the guest changes a thread's priority (sys_ppu_thread_set_priority otherwise leaves the host
++ * priority alone). GT5 EU 1.00 creates its race-tick thread "9qstY" at 937 and its main game thread
++ * "gFKsE" at 640, so both run NORMAL beside the SPU workers and the RSX walker, below the sound job chain
++ * and the D3D12 recording thread (ABOVE_NORMAL) and the vblank beat thread (HIGHEST); 937=1 lifts the tick
++ * thread over every NORMAL thread (GT5_TICK_PRIO in gt5_ticks.cpp does that by role, in every release).
++ * PS3_AB_WHAT=ppuprio alternates the map and the rule above inside one run: ps3_ab_frame re-applies every
++ * thread's level at each switch. Log: one "[ppu] PS3_PPU_PRIO_MAP" line, and a line per thread a rule
++ * moved at its creation (first 32).
++ * -----------------------------------------------------------------------*/
++int ps3_ab_on(const char* what);
++#ifdef _WIN32
++#define PPU_PRIO_RULES 16
++typedef struct { int32_t lo, hi; int level; char name[32]; } ppu_prio_rule;
++static ppu_prio_rule s_prio_rule[PPU_PRIO_RULES];
++static int s_prio_rules = -1;        /* -1: not read yet. Read and used under the table lock. */
++static int s_prio_ab = -1;           /* PS3_AB_WHAT lists ppuprio */
++
++static void ppu_prio_map_read(void)
++{
++    s_prio_rules = 0;
++    s_prio_ab = 0;
++    const char* e = getenv("PS3_PPU_PRIO_MAP");
++    if (!e || !*e) return;   /* unset: nothing else is looked at, the rule above stays as it was */
++    s_prio_ab = ps3_ab_on("ppuprio") >= 0;
++    char buf[512];
++    snprintf(buf, sizeof buf, "%s", e);
++    for (char* tok = buf; tok && *tok && s_prio_rules < PPU_PRIO_RULES; ) {
++        char* next = strchr(tok, ',');
++        if (next) *next++ = 0;
++        char* eq = strrchr(tok, '=');
++        if (eq && eq != tok) {
++            ppu_prio_rule* r = &s_prio_rule[s_prio_rules];
++            memset(r, 0, sizeof *r);
++            *eq = 0;
++            const long lv = strtol(eq + 1, NULL, 10);
++            r->level = lv < -2 ? -2 : (lv > 2 ? 2 : (int)lv);
++            int numeric = 0;
++            if (tok[0] >= '0' && tok[0] <= '9') {   /* "937" or "900-999"; "9qstY" is a name */
++                char* q = tok;
++                long lo = strtol(tok, &q, 10), hi = lo;
++                if (*q == '-' && q[1] >= '0' && q[1] <= '9') hi = strtol(q + 1, &q, 10);
++                if (!*q) { numeric = 1; r->lo = (int32_t)(lo <= hi ? lo : hi); r->hi = (int32_t)(lo <= hi ? hi : lo); }
++            }
++            if (!numeric) snprintf(r->name, sizeof r->name, "%s", tok);
++            s_prio_rules++;
++        }
++        tok = next;
++    }
++    fprintf(stderr, "[ppu] PS3_PPU_PRIO_MAP=%s: %d rule%s for the host priority of guest threads (no rule: above "
++                    "normal below guest priority 256, else normal)%s\n", e, s_prio_rules, s_prio_rules == 1 ? "" : "s",
++            s_prio_ab ? "; PS3_AB_WHAT=ppuprio alternates it with that" : "");
++}
++static int ppu_prio_rule_for(const ppu_thread_info* t)
++{
++    for (int i = 0; i < s_prio_rules; i++) {
++        const ppu_prio_rule* r = &s_prio_rule[i];
++        if (r->name[0] ? strcmp(r->name, t->name) == 0 : (t->priority >= r->lo && t->priority <= r->hi)) return i;
++    }
++    return -1;
++}
++/* Under the table lock, for a thread with a host thread. reapply: also set NORMAL where today's rule leaves the
++ * level alone (a thread created NORMAL, or one a rule had moved). Without a map: exactly the rule above. */
++static void ppu_prio_apply(ppu_thread_info* t, int reapply)
++{
++    static const int k_level[5] = { THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
++                                    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST };
++    if (s_prio_rules < 0) ppu_prio_map_read();
++    const int on = s_prio_rules > 0 && (!s_prio_ab || ps3_ab_on("ppuprio") == 1);
++    const int i = on ? ppu_prio_rule_for(t) : -1;
++    if (i >= 0) {
++        SetThreadPriority(t->host_thread, k_level[s_prio_rule[i].level + 2]);
++        static int said;
++        if (!reapply && said < 32) {
++            said++;
++            fprintf(stderr, "[ppu] tid=%llu \"%s\" guest priority %d: host priority %+d (PS3_PPU_PRIO_MAP)\n",
++                    (unsigned long long)t->ctx.thread_id, t->name, t->priority, s_prio_rule[i].level);
++        }
++        return;
++    }
++    if (t->priority < 256)
++        SetThreadPriority(t->host_thread, THREAD_PRIORITY_ABOVE_NORMAL);
++    else if (reapply)
++        SetThreadPriority(t->host_thread, THREAD_PRIORITY_NORMAL);
++}
++/* PS3_AB_WHAT=ppuprio: at each switch of the A/B state (ps3_ab_frame), every live guest thread again. */
++static void ppu_prio_reapply_all(void)
++{
++    table_lock();
++    if (s_prio_rules > 0)
++        for (int i = 0; i < PPU_THREAD_MAX; i++) {
++            ppu_thread_info* t = &g_ppu_threads[i];
++            if (t->state != PPU_THREAD_STATE_FREE && t->host_thread) ppu_prio_apply(t, 1);
++        }
++    table_unlock();
++}
++#endif
++
++/* ---------------------------------------------------------------------------
+  * sys_ppu_thread_create
+  *
+  * r3 = pointer to receive thread ID (u64*)
+@@ -436,8 +574,14 @@
      int slot = find_free_slot();
      if (slot < 0) {
          table_unlock();
@@ -40443,7 +40557,29 @@ diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread
  
      ppu_thread_info* t = &g_ppu_threads[slot];
      memset(t, 0, sizeof(*t));
-@@ -660,6 +697,10 @@
+@@ -558,9 +702,9 @@
+      * index every 2.5 ms and misses a 5.3 ms block whenever it is delayed, and
+      * each miss is an audible gap. A mild boost, not TIME_CRITICAL: these
+      * threads sleep between polls.
+-     * ponytail: two host levels only; map the full range if a title needs it. */
+-    if (priority < 256)
+-        SetThreadPriority(t->host_thread, THREAD_PRIORITY_ABOVE_NORMAL);
++     * ponytail: two host levels only; map the full range if a title needs it (PS3_PPU_PRIO_MAP, above,
++     * does that on request; unset it is this rule). */
++    ppu_prio_apply(t, 0);
+ #else
+     /* Same reservation, for the same reason. This is the HOST stack the
+      * recompiled C frames run on, not the guest stack (allocated above out of
+@@ -598,6 +742,8 @@
+         return (int64_t)(int32_t)CELL_EAGAIN;
+     }
+     if (!t->joinable) pthread_detach(t->host_thread);   /* nobody pthread_joins it */
++    { static int said;   /* PS3_PPU_PRIO_MAP: Windows only */
++      if (!said && getenv("PS3_PPU_PRIO_MAP")) { said = 1; fprintf(stderr, "[ppu] PS3_PPU_PRIO_MAP is Windows only for now: ignored\n"); } }
+ #endif
+ 
+     const int preempts = prio_start_enabled() && priority < creator_priority(ctx->thread_id);
+@@ -660,6 +806,10 @@
      uint64_t tid          = LV2_ARG_U64(ctx, 0);
      uint32_t status_addr  = LV2_ARG_PTR(ctx, 1);
      { static int n=0; if(PS3_LOG_FIRST(n, 30)) fprintf(stderr,"[WAIT] ppu_thread_join(tid=%llu)\n", (unsigned long long)tid); }
@@ -40454,7 +40590,7 @@ diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
  
      table_lock();
-@@ -672,6 +713,9 @@
+@@ -672,6 +822,9 @@
          table_unlock();
          return (int64_t)(int32_t)CELL_EINVAL;
      }
@@ -40464,7 +40600,7 @@ diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread
      table_unlock();
  
      /* Wait for completion */
-@@ -707,6 +751,15 @@
+@@ -707,6 +860,15 @@
  
      /* Clean up */
  #ifdef _WIN32
@@ -40480,7 +40616,7 @@ diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread
      table_lock();
      CloseHandle(t->host_thread);
      CloseHandle(t->finish_event);
-@@ -723,8 +776,9 @@
+@@ -723,8 +885,9 @@
       * joiner that holds the lock across the join is waiting for a thread that
       * is waiting for the lock -- and the whole title stops with no message.
       *
@@ -40492,7 +40628,7 @@ diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread
       * The two halves have to be read as one thing, and only one of them was.
       * Take the lock again afterwards for the teardown, which is what actually
       * needs it: nothing can claim this slot in between, because it is still
-@@ -788,6 +842,272 @@
+@@ -788,6 +951,278 @@
  static unsigned long g_cdl_hits;
  static uint32_t g_yield_ctr;
  static uint32_t g_cdl_v0, g_cdl_s0, g_cdl_s1, g_cdl_s6;
@@ -40664,17 +40800,20 @@ diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread
 +     * on every run (24 k runs a second), and a snprintf + strstr each was load on both arms of the very
 +     * A/B it serves. Callers pass string literals, so the pointer is the key; a name seen through
 +     * another pointer just gets its own slot. */
-+    static const char* volatile memo_p[32];
-+    static signed char memo_v[32];
++    /* 128 slots: the tree passes 42 distinct names (and a literal per translation unit is its own pointer);
++     * a name past the last slot paid the snprintf + strstr on every call again. */
++#define PS3_AB_MEMO 128
++    static const char* volatile memo_p[PS3_AB_MEMO];
++    static signed char memo_v[PS3_AB_MEMO];
 +    static volatile long memo_n;
-+    const long n = memo_n < 32 ? memo_n : 32;
++    const long n = memo_n < PS3_AB_MEMO ? memo_n : PS3_AB_MEMO;
 +    for (long i = 0; i < n; i++)
 +        if (__atomic_load_n(&memo_p[i], __ATOMIC_ACQUIRE) == what) return memo_v[i] ? st : -1;
 +    char key[32]; snprintf(key, sizeof key, ",%s,", what);
 +    const int listed = strstr(s_ab_what, key) != NULL;
-+    if (__atomic_load_n(&memo_n, __ATOMIC_RELAXED) < 32) {   /* full: overshoots by at most the racing threads */
++    if (__atomic_load_n(&memo_n, __ATOMIC_RELAXED) < PS3_AB_MEMO) {   /* full: overshoots by at most the racing threads */
 +        const long slot = __atomic_fetch_add(&memo_n, 1, __ATOMIC_ACQ_REL);
-+        if (slot < 32) { memo_v[slot] = (signed char)listed; __atomic_store_n(&memo_p[slot], what, __ATOMIC_RELEASE); }
++        if (slot < PS3_AB_MEMO) { memo_v[slot] = (signed char)listed; __atomic_store_n(&memo_p[slot], what, __ATOMIC_RELEASE); }
 +    }
 +    return listed ? st : -1;
 +}
@@ -40699,6 +40838,9 @@ diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread
 +            fprintf(stderr, "[ab] %s: %llu game frames in %.2f s, %.2f a second, %.2f cores busy\n",
 +                    seg ? "on" : "off", frames, now - seg_t0, frames / (now - seg_t0), (cpu - cpu0) / (now - seg_t0));
 +        seg = st; seg_t0 = now; frames = 0; cpu0 = cpu;
++#ifdef _WIN32
++        if (ps3_ab_on("ppuprio") >= 0) ppu_prio_reapply_all();   /* PS3_PPU_PRIO_MAP alternated */
++#endif
 +    }
 +    frames++;
 +}
@@ -40765,7 +40907,7 @@ diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread
  
  int64_t sys_ppu_thread_yield(ppu_context* ctx)
  {
-@@ -1182,11 +1502,7 @@
+@@ -1182,11 +1617,7 @@
            }
        } }
      (void)ctx;
@@ -40778,6 +40920,16 @@ diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread
      return CELL_OK;
  }
  
+@@ -1266,6 +1697,9 @@
+     }
+ 
+     t->priority = priority;
++#ifdef _WIN32
++    if (s_prio_rules > 0 && t->host_thread) ppu_prio_apply(t, 1);   /* PS3_PPU_PRIO_MAP: a rule may name the new priority */
++#endif
+     table_unlock();
+     return CELL_OK;
+ }
 diff --git a/runtime/ppu/ppu_sysprx.cpp b/runtime/ppu/ppu_sysprx.cpp
 --- a/runtime/ppu/ppu_sysprx.cpp
 +++ b/runtime/ppu/ppu_sysprx.cpp
@@ -41440,7 +41592,7 @@ diff --git a/runtime/ppu/ppu_sysprx.cpp b/runtime/ppu/ppu_sysprx.cpp
 diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
 --- a/runtime/syscalls/sys_timer.c
 +++ b/runtime/syscalls/sys_timer.c
-@@ -50,6 +50,20 @@
+@@ -50,6 +50,45 @@
      LARGE_INTEGER now;
      QueryPerformanceCounter(&now);
      return now.QuadPart >= deadline;
@@ -41458,10 +41610,35 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
 +    static int on = -1;
 +    if (on < 0) { const char* e = getenv("PS3_USLEEP_HRTIMER"); on = !(e && e[0] == '0'); }
 +    return on;
++}
++/* PS3_USLEEP_SHORT=<n> (off by default; perf19): a sys_timer_usleep under 1 ms sleeps on the thread's
++ * high-resolution timer instead of the busy SwitchToThread loop below, which keeps a core 100 % busy for
++ * the whole wait (SwitchToThread only hands the core to a thread queued on the same processor). 1 = every
++ * such sleep, 2 = those of 250 us or more (shorter ones spin as before). A Windows high-resolution timer
++ * wait lasts about half a millisecond at least (measured 15 Nov: 50 or 100 us asked, ~527 us slept), so a
++ * guest that polls with a short usleep sees each poll take longer: only timing changes, and it is what the
++ * Linux build already does (nanosleep). PS3_POLLTOP=<s> says whether any thread sleeps under 1 ms in a race.
++ * PS3_AB_WHAT=usshort alternates off and PS3_USLEEP_SHORT's value (1 when unset). */
++int ps3_ab_on(const char* what);   /* PS3_AB_PERIOD tests (sys_ppu_thread.c) */
++static int usleep_short_mode(void)
++{
++    static int v = -1;
++    if (v < 0) {
++        const char* e = getenv("PS3_USLEEP_SHORT");
++        const int m = e && *e ? atoi(e) : 0;
++        const int w = (m == 1 || m == 2) ? m : 0;
++        static volatile LONG said;
++        if (w && !InterlockedExchange(&said, 1))
++            fprintf(stderr, "[timer] sys_timer_usleep under 1 ms%s sleeps on a timer instead of spinning (PS3_USLEEP_SHORT=%d)\n",
++                    w == 2 ? " (250 us or more)" : "", w);
++        v = w;
++    }
++    const int ab = ps3_ab_on("usshort");   /* -1 unless PS3_AB_PERIOD and PS3_AB_WHAT name it */
++    return ab < 0 ? v : ab ? (v ? v : 1) : 0;
  }
  #endif
  
-@@ -201,9 +215,9 @@
+@@ -201,9 +240,9 @@
       * address, dump the registers and the object they point at. A poll loop
       * tells you WHERE it is spinning; this tells you WHAT it is spinning on,
       * which is the part you actually need to find who never releases it. */
@@ -41474,7 +41651,7 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
        if (s_wo && (uint32_t)ctx->lr == (uint32_t)s_wo) {
          static int _n = 0;
          if (PS3_LOG_FIRST(_n, 8)) {
-@@ -246,6 +260,23 @@
+@@ -246,6 +285,23 @@
  #ifdef _WIN32
      /* Use high-resolution sleep via waitable timer for better precision */
      if (usec >= 1000) {
@@ -41498,7 +41675,31 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
          HANDLE timer = CreateWaitableTimerW(NULL, TRUE, NULL);
          if (timer) {
              LARGE_INTEGER due;
-@@ -359,14 +390,16 @@
+@@ -265,6 +321,23 @@
+          * Busy-wait to a precise QPC deadline, yielding inside the spin
+          * (SwitchToThread) so a sibling host thread the guest may be waiting on
+          * still gets the core. Mirrors RPCS3's "Usleep Only" TSC busy-tail. */
++        { const int sm = usleep_short_mode();   /* PS3_USLEEP_SHORT (off: the spin below, as before) */
++          if (sm == 1 || (sm == 2 && usec >= 250)) {
++              static SYS_TIMER_TLS HANDLE nap_timer;
++              static SYS_TIMER_TLS int nap_failed;
++              if (!nap_timer && !nap_failed) {
++                  nap_timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
++                                                     TIMER_ALL_ACCESS);
++                  if (!nap_timer) nap_failed = 1;
++              }
++              LARGE_INTEGER nap_due;
++              nap_due.QuadPart = -((LONGLONG)usec * 10); /* 100ns units, negative = relative */
++              if (nap_timer && SetWaitableTimer(nap_timer, &nap_due, 0, NULL, NULL, FALSE)) {
++                  WaitForSingleObject(nap_timer, INFINITE);
++                  return CELL_OK;
++              }
++              /* no high-resolution timer here: spin, as before */
++          } }
+         ensure_qpc_init();
+         LARGE_INTEGER qpc_start, qpc_now;
+         QueryPerformanceCounter(&qpc_start);
+@@ -359,14 +432,16 @@
      uint64_t sec, nsec;
  
  #ifdef _WIN32
@@ -41523,7 +41724,7 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
  #else
      struct timespec ts;
      clock_gettime(CLOCK_REALTIME, &ts);
-@@ -422,6 +455,17 @@
+@@ -422,6 +497,17 @@
      sys_timer_info* t = (sys_timer_info*)param;
      ps3_thread_name("lv2 timer");
  
@@ -41541,7 +41742,7 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
      while (t->running) {
          DWORD ms = (DWORD)(t->period_usec / 1000);
          if (ms == 0) ms = 1;
-@@ -446,9 +490,10 @@
+@@ -446,9 +532,10 @@
      pthread_mutex_lock(&t->mtx);
      while (!t->stop_flag) {
          struct timespec ts;
@@ -41554,7 +41755,7 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
          if (ts.tv_nsec >= 1000000000L) {
              ts.tv_sec++;
              ts.tv_nsec -= 1000000000L;
-@@ -458,9 +503,12 @@
+@@ -458,9 +545,12 @@
          if (t->stop_flag) break;
  
          if (rc == ETIMEDOUT) {
@@ -41567,7 +41768,7 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
          }
      }
      pthread_mutex_unlock(&t->mtx);
-@@ -561,6 +609,8 @@
+@@ -561,6 +651,8 @@
   *
   * r3 = timer_id
   * -----------------------------------------------------------------------*/
@@ -41576,7 +41777,7 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
  int64_t sys_timer_destroy(ppu_context* ctx)
  {
      uint32_t timer_id = LV2_ARG_U32(ctx, 0);
-@@ -587,11 +637,14 @@
+@@ -587,11 +679,14 @@
          t->stop_flag = 1;
          pthread_cond_signal(&t->cv);
          pthread_mutex_unlock(&t->mtx);
@@ -41592,7 +41793,7 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
  
      t->active = 0;
      return CELL_OK;
-@@ -651,70 +704,10 @@
+@@ -651,70 +746,10 @@
      return CELL_OK;
  }
  
@@ -41667,7 +41868,7 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
      if (t->thread_handle) {
          WaitForSingleObject(t->thread_handle, 3000);
          CloseHandle(t->thread_handle);
-@@ -725,11 +718,105 @@
+@@ -725,11 +760,105 @@
          t->stop_event = NULL;
      }
  #else
@@ -43483,7 +43684,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
  }
  
  s32 cellSpursWorkloadAttributeSetName(u64 attr_ea, u64 nameClass_ea, u64 nameInstance_ea)
-@@ -1714,6 +1919,532 @@
+@@ -1714,6 +1919,572 @@
   * occupies only its own slot; a later runnable producer can use another slot.
   * Admission and lifecycle state are serialized per instance. Guest execution
   * never runs under that lock, and only a genuine return releases contention. */
@@ -44013,10 +44214,50 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
 +    return mine;
 +}
 +
++/* SPURS_WORKER_PRIO=<n> (off by default: the workers keep the normal priority they are created with): the host
++ * priority of the SPU workers, a THREAD_PRIORITY_* step from -2 (lowest) to 2 (highest), set by each worker before
++ * each run. On a PS3 the SPUs are chips of their own and never take time from the PPU threads; here 7 workers
++ * time-share a 4-core PC with the game's PPU threads, and GT5's race-tick thread, which waits for no SPU job inside
++ * its tick, was without a core for 30-55 % of each tick (perf19 simprio notes). -1 lets every normal-priority
++ * thread go first: the game's PPU threads, the RSX walker, this instance's coordinator (which stays normal). The
++ * sound job chain is a thread of its own (SPURS_JC_PRIO) and is not touched. PS3_AB_WHAT=wprio alternates normal
++ * and the value (-1 when unset) inside one run; Windows only, as on Linux a thread whose nice value was raised
++ * cannot lower it again without CAP_SYS_NICE (the A/B would stick at the lower level there). Log: one
++ * "[cellSpurs] SPURS workers ..." line. */
++#if defined(_MSC_VER)
++static __declspec(thread) int t_wprio = THREAD_PRIORITY_NORMAL;
++#else
++static __thread int t_wprio = THREAD_PRIORITY_NORMAL;
++#endif
++static int spurs_worker_prio(void)
++{
++    static volatile int v = -100;
++    static volatile long said;
++    if (v == -100) {   /* every worker may get here at once: they all compute the same value */
++        const char* e = getenv("SPURS_WORKER_PRIO");
++        int n = e && *e ? atoi(e) : 0;
++        int ab_listed = 0;
++        if (n < -2) n = -2;
++        if (n > 2) n = 2;
++#ifdef _WIN32
++        ab_listed = ps3_ab_on("wprio") >= 0;
++#endif
++        if ((n || ab_listed) && !__atomic_exchange_n(&said, 1, __ATOMIC_ACQ_REL))
++            fprintf(stderr, "[cellSpurs] SPURS workers run at host priority %+d (SPURS_WORKER_PRIO)%s\n",
++                    n ? n : -1, ab_listed ? ", alternated with normal by PS3_AB_WHAT=wprio" : "");
++        v = n;
++    }
++#ifdef _WIN32
++    { const int ab = ps3_ab_on("wprio");
++      if (ab >= 0) return ab ? (v ? v : -1) : THREAD_PRIORITY_NORMAL; }
++#endif
++    return v;
++}
++
  static DWORD WINAPI spurs_pm_worker(LPVOID p)
  {
      struct SpursPmSlot* slot = (struct SpursPmSlot*)p;
-@@ -1724,37 +2455,129 @@
+@@ -1724,37 +2495,132 @@
  #endif
      ps3_tprof_thread('S', (uint32_t)slot->spu_num);
      AcquireSRWLockExclusive(&si->lock);
@@ -44085,6 +44326,9 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
 +          static volatile long s_ll_ab = -1;
 +          const int ab = ps3_ab_on("lllazy");
 +          if (ab >= 0 && ab != s_ll_ab) { s_ll_ab = ab; if (g_spu_ll_lazy < 0) (void)spu_ll_lazy_init(); g_spu_ll_lazy = ab; } }
++        { /* SPURS_WORKER_PRIO (above): nothing is called while it is unset */
++          const int want = spurs_worker_prio();
++          if (want != t_wprio) { SetThreadPriority(GetCurrentThread(), want); t_wprio = want; } }
          spu_run_policy_module(slot->fn, slot->image_id, slot->pm, slot->pm_size,
                                slot->data, slot->wid, slot->ea, slot->spu_num);
          extern SPU_THREAD_LOCAL volatile unsigned g_spurs_pm_polls;
@@ -44155,7 +44399,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
      AcquireSRWLockExclusive(&si->lock);
      while (!si->stopping) {
          /* A request line committed during the last pass: look again now. Such a
-@@ -1765,80 +2588,197 @@
+@@ -1765,80 +2631,197 @@
           * stream of commits cannot starve the probes either. */
          int kick_pass = 0;
          if (__atomic_exchange_n(&si->kick, 0, __ATOMIC_ACQ_REL)) {
@@ -44404,7 +44648,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
          slot->thread = CreateThread(NULL, 1u << 20, spurs_pm_worker, slot, 0, NULL);
          if (!slot->thread) goto failed;
      }
-@@ -1847,9 +2787,10 @@
+@@ -1847,9 +2830,10 @@
      return CELL_OK;
  failed:
      AcquireSRWLockExclusive(&si->lock);
@@ -44417,7 +44661,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
          HANDLE h = si->slots[sn].thread;
          if (h) { WaitForSingleObject(h, INFINITE); CloseHandle(h); si->slots[sn].thread = NULL; }
      }
-@@ -1866,10 +2807,11 @@
+@@ -1866,10 +2850,11 @@
      if (si->stopping || si->starting) { ReleaseSRWLockExclusive(&si->lock); return CELL_SPURS_CORE_ERROR_BUSY; }
      for (u32 wid = 0; wid < 16; wid++)
          if (si->active[wid]) { ReleaseSRWLockExclusive(&si->lock); return CELL_SPURS_CORE_ERROR_BUSY; }
@@ -44431,7 +44675,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
          HANDLE h = si->slots[sn].thread;
          if (h) { WaitForSingleObject(h, INFINITE); CloseHandle(h); si->slots[sn].thread = NULL; }
      }
-@@ -1921,6 +2863,40 @@
+@@ -1921,6 +2906,40 @@
      return CELL_OK;
  }
  
@@ -44472,7 +44716,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
  static s32 spurs_ready_exchange(CellSpurs* spurs, CellSpursWorkloadId wid,
                                   u32* old, u32 compare, u32 value, int conditional)
  {
-@@ -1932,13 +2908,13 @@
+@@ -1932,13 +2951,13 @@
      if (!s_workloads[wid].in_use || s_workloads[wid].spurs_ea != si->ea) {
          spurs_api_unlock(si); return CELL_SPURS_CORE_ERROR_SRCH;
      }
@@ -44489,7 +44733,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
      vm_write32((u32)(uintptr_t)old, previous);
      spurs_api_unlock(si);
      return CELL_OK;
-@@ -2151,9 +3127,9 @@
+@@ -2151,9 +3170,9 @@
      if (vm_read8(ea + EF_CLEAR_MODE) == CELL_SPURS_EVENT_FLAG_CLEAR_AUTO) {
          /* Clear from the CURRENT word: bits an SPU set since `current` was
           * read must survive. */
@@ -44501,7 +44745,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
      }
  
      ef_unlock(sync);
-@@ -2195,9 +3171,9 @@
+@@ -2195,9 +3214,9 @@
      u16 received = (mode == CELL_SPURS_EVENT_FLAG_AND) ? pattern
                                                         : (u16)(current & pattern);
      if (vm_read8(ea + EF_CLEAR_MODE) == CELL_SPURS_EVENT_FLAG_CLEAR_AUTO) {
@@ -44513,7 +44757,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
      }
  
      ef_unlock(sync);
-@@ -2215,9 +3191,9 @@
+@@ -2215,9 +3234,9 @@
          return CELL_SPURS_TASK_ERROR_STAT;
  
      ef_lock(sync);
@@ -44525,7 +44769,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
      ef_unlock(sync);
  
      return CELL_OK;
-@@ -2299,6 +3275,7 @@
+@@ -2299,6 +3318,7 @@
      u16 max_grab;
      int run_count;
      volatile long running;   /* 1 while a host thread walks this chain */
@@ -44533,7 +44777,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
  } s_jobchains[MAX_JOBCHAINS];
  
  static void jc_dump_commands(const char* tag, u32 ea, int max_words)
-@@ -2526,9 +3503,12 @@
+@@ -2526,9 +3546,12 @@
      u32 ea;          /* guest CellSpursJobGuard address (128-byte aligned) */
      u32 count;       /* notifications still outstanding                    */
      u32 reset;       /* value to restore when autoReset is set             */
@@ -44547,7 +44791,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
  } s_jobguards[MAX_JOBGUARDS];
  
  static int jg_find(u32 ea)
-@@ -2562,6 +3542,9 @@
+@@ -2562,6 +3585,9 @@
      s_jobguards[i].pending    = 0;
      s_jobguards[i].auto_reset = auto_reset;
      s_jobguards[i].active     = 1;
@@ -44557,7 +44801,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
  
      /* Mirror the count into guest memory. The SPU side reads the guard on
       * hardware; keeping the two consistent costs nothing and makes a guest-side
-@@ -2587,11 +3570,18 @@
+@@ -2587,11 +3613,18 @@
       * OBSERVED zero, which threw away any notify that arrived while the job
       * was still running -- the title notified 6 times and the chain completed
       * 2 laps, so the thread waiting on the other 4 completions never woke. */
@@ -44579,7 +44823,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
      { static int _n = 0;
        if (PS3_LOG_FIRST(_n, 8))
            printf("[cellSpurs] JobGuardNotify(0x%08X) -> %u remaining\n",
-@@ -2610,32 +3600,56 @@
+@@ -2610,32 +3643,56 @@
      return CELL_OK;
  }
  
@@ -44647,7 +44891,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
  }
  
  /* Tell the application a lap of chain work is done.
-@@ -2671,6 +3685,14 @@
+@@ -2671,6 +3728,14 @@
  
  static void jc_signal_done(u32 jc_ea, int job_index)
  {
@@ -44662,7 +44906,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
      /* Carry the job's mailbox answer in the completion event. On hardware the
       * SPU's outbound/interrupt mailbox is what the SPURS event delivers; a
       * synthetic payload means the caller reads back zero for whatever it
-@@ -2724,7 +3746,7 @@
+@@ -2724,7 +3789,7 @@
      }
  }
  
@@ -44671,7 +44915,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
  {
      u32 pc = entry_ea, ret_pc = 0;
      int jobs = 0;
-@@ -2738,6 +3760,7 @@
+@@ -2738,6 +3803,7 @@
      int idle = 0;
      for (;; idle++) {
          if (idle > 4096) break;
@@ -44679,7 +44923,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
          u64 cmd = vm_read64(pc);
          u32 op  = (u32)(cmd & 7);
          u32 ext = (u32)(cmd & 127);
-@@ -2745,7 +3768,13 @@
+@@ -2745,7 +3811,13 @@
          if (cmd != 0 && op == 0) {                    /* JOB */
              { extern u32 g_spurs_job_ls_handle; g_spurs_job_ls_handle = jc_ea; }
              int idx = jobs++;
@@ -44694,7 +44938,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
              idle = 0;                    /* real work: the chain is healthy */
              /* Signal per JOB, not per lap. The application waits once for each
               * unit of work it queued -- this title notified the guard 7 times
-@@ -2775,7 +3804,10 @@
+@@ -2775,7 +3847,10 @@
          }
          if (op == 7 && ext == (7 | (1 << 3))) {           /* GUARD */
              u32 g_ea = (u32)(cmd & ~127ull);
@@ -44706,7 +44950,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
              pc += 8; continue;
          }
          /* NOP(0) / SYNC+LWSYNC(2, one virtual SPU: nothing to wait for) /
-@@ -2791,6 +3823,8 @@
+@@ -2791,6 +3866,8 @@
  {
      int slot = (int)(intptr_t)p;
      ps3_thread_name("spurs jc %d", slot);
@@ -44715,7 +44959,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
      /* TIMING PROBE (SPURS_JC_DELAY=ms): the real jm2 chain walker is async and
       * picks up jobs as the PPU appends them + fills their descriptors. Our walk
       * is one-shot; if it reads descriptors before the PPU populates the I/O
-@@ -2799,11 +3833,14 @@
+@@ -2799,11 +3876,14 @@
      { const char* d = getenv("SPURS_JC_DELAY");
        if (d && *d) Sleep((unsigned)atoi(d)); }
      jc_execute(s_jobchains[slot].entry_ea, s_jobchains[slot].jc_ea,
@@ -44734,7 +44978,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
      return 0;
  }
  
-@@ -2834,8 +3871,12 @@
+@@ -2834,8 +3914,12 @@
              jc_dump_commands(who, s_jobchains[i].entry_ea, 16);
          }
          if (s_off || !s_jobchains[i].entry_ea) return CELL_OK;
@@ -44747,7 +44991,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
              HANDLE th = CreateThread(NULL, 1u << 20, jc_thread, (LPVOID)(intptr_t)i, 0, NULL);
              if (th) CloseHandle(th);
              else s_jobchains[i].running = 0;
-@@ -2859,8 +3900,12 @@
+@@ -2859,8 +3943,12 @@
   * r3, so the caller reads a garbage result for "did the shutdown take?" and a
   * title that checks it can decide the subsystem failed and tear itself down.
   *
@@ -44762,7 +45006,7 @@ diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
   * Found in Tokyo Jungle, whose sound engine shuts its chain down during init
   * and then reports "failed to recv data from SPU" when the handshake does not
   * complete. */
-@@ -2870,7 +3915,7 @@
+@@ -2870,7 +3958,7 @@
      if (PS3_LOG_FIRST(_n, 8)) printf("[cellSpurs] ShutdownJobChain(jc=0x%08X)\n", (u32)jc_ea);
      for (int i = 0; i < MAX_JOBCHAINS; i++) {
          if (s_jobchains[i].jc_ea == (u32)jc_ea) {
@@ -61961,7 +62205,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      memcpy(g.smp_ring_slots[base / SMP_TABLE_SIZE], slots,
             sizeof(g.smp_ring_slots[0]));
      D3D12_CPU_DESCRIPTOR_HANDLE dst;
-@@ -1718,8 +3073,1248 @@
+@@ -1718,8 +3073,1381 @@
  /* ---------------------------------------------------------------------------
   * command list submit/wait (simple synchronous model, like the harness)
   * -----------------------------------------------------------------------*/
@@ -62211,6 +62455,20 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +            if (g_vc_stat[7]) fprintf(stderr, "[vcache] failures: index %llu, attribute %llu, none %llu, spread %llu, reset %llu, query %llu\n",
 +                                      g_vc_why[0], g_vc_why[1], g_vc_why[2], g_vc_why[3], g_vc_why[4], g_vc_why[5]); }
 +          for (int q = 0; q < 8; q++) if (q != 6) g_vc_stat[q] = 0; }
++        { /* perf19 walker: LD_VP_LAYOUT_MEMO, LD_VC_MIN, LD_TEX_HASH_SMALL, LD_VC_SKIPNEW. "switches a->b" = the
++           * four as bits (1 layout memo, 2 vertex cache minimum, 4 small textures, 8 skip new keys) at the window's
++           * ends; compare differences since the start (=2 modes; must stay 0). Printed on or off, for the A/B. */
++          extern unsigned long long g_w19[10]; extern int g_w19_mode;
++          static int wmode0 = -1; static unsigned long long vdiff, tdiff;
++          vdiff += g_w19[2]; tdiff += g_w19[6];
++          const double per = 1.0 / (n ? n : 1);
++          fprintf(stderr, "[w19] per present: vertex layouts %.0f, %.0f from the memo; %.0f draws left the vertex cache (%.0f "
++                          "references), %.0f lookups passed over (new keys only); %.0f small textures hashed without a write "
++                          "check (%.0f compared); compare differences: layouts %llu, textures %llu since the start | switches %d->%d\n",
++                  g_w19[0] * per, g_w19[1] * per, g_w19[3] * per, g_w19[4] * per, g_w19[8] * per, g_w19[5] * per, g_w19[7] * per,
++                  vdiff, tdiff, wmode0, g_w19_mode);
++          wmode0 = g_w19_mode;
++          memset(g_w19, 0, sizeof g_w19); }
 +        { extern LONGLONG g_dt_pub[6]; extern unsigned long long g_dt_draws;
 +          extern void cellGcm_frame_counters(unsigned long long* walk_us, unsigned long long* wait_us);
 +          static unsigned long long w0, i0; unsigned long long w, i; cellGcm_frame_counters(&w, &i);
@@ -62274,6 +62532,24 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +                      (double)g_rec_ops / (n ? n : 1), (double)g_rec_sync_qpc * k, mode0, mode1,
 +                      (double)g_rec_pubs / (n ? n : 1), batch0, batch1);
 +          mode0 = mode1; batch0 = batch1;
++          { /* perf19 LD_REC_WAKE: how often the walker woke a sleeping recorder (each a SetEvent and a thread
++             * switch) and how many publishes it held back for a later wake; printed on or off, for the A/B */
++            extern unsigned long long g_rec_wakes, g_rec_holds;
++            if (g_rec_ops)
++                fprintf(stderr, "[ld-rec-wake] per present: woke the recording thread %.1f times, held back %.1f publishes "
++                                "(LD_REC_WAKE)\n", (double)g_rec_wakes / (n ? n : 1), (double)g_rec_holds / (n ? n : 1));
++            g_rec_wakes = g_rec_holds = 0; }
++          { /* perf19 walker LD_REC_INLINE: of the calls above, those the walker replayed itself; "mode a->b" at the
++             * window's ends and the mode changes in it (PS3_AB_WHAT=recinl). Printed on or off, for the A/B. */
++            extern unsigned long long g_rec_inline_ops, g_rec_inline_switch; extern int ld_rec_inline_now(void);
++            static int imode0 = -1;
++            const int imode1 = ld_rec_inline_now();
++            if (g_rec_ops)
++                fprintf(stderr, "[ld-rec-inline] per present: %.0f of the calls replayed by the walker itself; mode %d->%d, "
++                                "%llu changes (LD_REC_INLINE)\n", (double)g_rec_inline_ops / (n ? n : 1), imode0, imode1,
++                        g_rec_inline_switch);
++            imode0 = imode1;
++            g_rec_inline_ops = g_rec_inline_switch = 0; }
 +          g_rec_ops = g_rec_sync_qpc = g_rec_pubs = 0; }
 +        { /* [draw-calls] what LD_SMP_SAMPLED, LD_SRV_REUSE, LD_STATE_DEDUP, LD_CB_RANGE, LD_VC_HULL and
 +           * LD_SRV_WRAP left out, per present, and the walker's waits for the GPU. "switches a->b": the six as
@@ -62733,15 +63009,73 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +static int s_rec_batch = 1;
 +static u32 s_rec_last_op, s_rec_unpub;
 +unsigned long long g_rec_pubs;
++/* LD_REC_WAKE=<n> (default 8; 0 = off, every publish wakes it as before; perf19). Measured 26 Nov 2026, on and
++ * off every 8 s inside one race: 4 slow cores +9 to +11 % frames a second in three runs (the walker had been
++ * waking the recorder ~1,500-1,900 times a frame there), every core +4 % and 13 % less CPU a frame.
++ * A publish that finds the recording thread asleep wakes it only
++ * every n-th time (1 = 8; 2..256 = n); the publishes in between leave their calls in the ring for it.
++ * Each wake is a SetEvent on the walker (the thread that holds a slow CPU's frame rate at a race start)
++ * and a thread switch for the recorder, and with LD_REC_BATCH it can be about one a draw: the recorder
++ * replays a draw's calls in a few microseconds, spins its 256 pauses and is asleep again before the
++ * walker's next draw. The recorded list is only submitted at Close (ld_rec_sync), so recording later
++ * delays nothing on the GPU's side. What is held back is always handed over: at the n-th publish, at
++ * the end of every FIFO pass (ld_rec_pass_end, before the walker waits for the game), in ld_rec_sync and
++ * when the ring is full (both wake a sleeping recorder at every turn of their wait, as before), and by the
++ * recorder's own 2 ms timeout. [ld-rec-wake] (GCM_DRAIN_STAT=1) counts the wakes, on or off. All of this
++ * state is the walker's own, like the rest of the publishing. PS3_AB_WHAT=recw alternates it (off, and
++ * LD_REC_WAKE's n or 8) at the walker's waits for the recorder (ld_rec_mode); a change is safe at any time:
++ * held publishes are handed over at the next pass end either way. */
++static int s_rec_wake_n;                       /* 0 = every publish wakes a sleeping recorder (as before) */
++static int s_rec_wake_env;                     /* LD_REC_WAKE as read at start-up (0 = unset) */
++static u32 s_rec_held;                         /* publishes held back since the recorder was last woken */
++unsigned long long g_rec_wakes, g_rec_holds;   /* [ld-rec-wake]: SetEvents made; publishes held back */
++/* LD_REC_INLINE=1 (off by default; perf19 walker): the walker replays each recorded call itself, at once, on the
++ * real list -- the stand-in's methods still build the call exactly as for the recording thread (same record,
++ * same ld_rec_exec, same order), but nothing is published, nobody is woken, and the recording thread idles on
++ * its 2 ms timeout. On a small CPU that is saturated (4 slow cores) the hand-over costs more than the calls:
++ * the recording thread spins its pauses after every draw's batch and is woken ~a thousand times a frame, and
++ * every wake is a SetEvent on the walker plus a thread switch (perf19 spin\notes.md; LD_REC_WAKE alone gave
++ * +9 %). The calls themselves, ~6,000-8,000 a frame at a race start, are the part that moves to the walker.
++ * The mode only changes in ld_rec_sync with the ring empty (everything published has been replayed: the
++ * recording thread's last ld_rec_exec is ordered before its locked store of s_rec_rd, which the walker read),
++ * and the inline mode never moves s_rec_wloc / s_rec_wr, so the recording thread finds nothing to do until
++ * the walker publishes again after switching back -- one thread records at any time, as D3D12 requires.
++ * A record is built in the empty ring at the write position, which the recording thread cannot read while
++ * the ring is empty. PS3_AB_WHAT=recinl alternates it (off / on) at those points; safe at any of them. Waits
++ * that were the recording thread's move to the walker with it: a draw whose new pipeline it must wait for
++ * ([nowait] how 0 / first-frame time) now holds the walker. [ld-rec-inline] (GCM_DRAIN_STAT=1). */
++static int s_rec_inline;                       /* the walker replays the calls itself now */
++static int s_rec_inline_env;                   /* LD_REC_INLINE as read at start-up */
++static ld_rec_hdr* s_rec_inl_hdr;              /* the record being built (inline mode) */
++unsigned long long g_rec_inline_ops, g_rec_inline_switch;   /* [ld-rec-inline]: calls replayed on the walker; mode changes */
++static void ld_rec_wake_sleeper(void)
++{
++    s_rec_held = 0;
++    g_rec_wakes++;
++    SetEvent(s_rec_wake);
++}
 +static void ld_rec_publish(void)
 +{
 +    InterlockedExchange64(&s_rec_wr, (LONG64)s_rec_wloc);   /* a full fence before the sleep check */
 +    s_rec_unpub = 0;
 +    g_rec_pubs++;
-+    if (s_rec_sleeping) SetEvent(s_rec_wake);
++    if (s_rec_sleeping) {
++        if (s_rec_wake_n && ++s_rec_held < (u32)s_rec_wake_n) { g_rec_holds++; return; }   /* LD_REC_WAKE */
++        ld_rec_wake_sleeper();
++    } else if (s_rec_held) {
++        /* LD_REC_WAKE: awake, it reads s_rec_wr again before it sleeps (the exchange above is ordered before
++         * that), so everything held so far will be replayed without a wake: count afresh. Never set when off. */
++        s_rec_held = 0;
++    }
 +}
 +static void ld_rec_publish_pending(void) { if (s_rec_unpub) ld_rec_publish(); }
-+static void ld_rec_pass_end(void) { ld_rec_publish_pending(); }
++static void ld_rec_pass_end(void)
++{
++    ld_rec_publish_pending();
++    /* LD_REC_WAKE: the walker is about to wait for the game or an SPU job; hand over what was held back.
++     * (s_rec_held is never set with the switch off.) */
++    if (s_rec_held && s_rec_sleeping) ld_rec_wake_sleeper();
++}
 +
 +static __forceinline u64 ld_rec_load(volatile LONG64* p) { return (u64)__atomic_load_n(p, __ATOMIC_ACQUIRE); }
 +/* LD_REC_FAST and PS3_AB_WHAT=recq; looked at in every ld_rec_sync (a few times a frame). Either
@@ -62760,14 +63094,35 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +    s_rec_fast_l.v = ab >= 0 ? ab : env >= 0 ? env : 1;
 +    const int bb = ps3_ab_on("recb");
 +    s_rec_batch = bb >= 0 ? bb : benv >= 0 ? benv : 1;
++    const int wb = ps3_ab_on("recw");   /* perf19 LD_REC_WAKE; -1 unless PS3_AB_PERIOD and PS3_AB_WHAT name it */
++    if (wb >= 0) s_rec_wake_n = wb ? (s_rec_wake_env ? s_rec_wake_env : 8) : 0;
 +}
 +int ld_rec_fast_now(void) { return (int)s_rec_fast_l.v; }
 +int ld_rec_batch_now(void) { return s_rec_batch; }
++int ld_rec_inline_now(void) { return s_rec_inline; }
++/* LD_REC_INLINE: called by ld_rec_sync once the ring is empty (the only place the mode changes). */
++static void ld_rec_inline_pick(void)
++{
++    extern int ps3_ab_on(const char* what);
++    const int ab = ps3_ab_on("recinl");   /* -1 unless PS3_AB_PERIOD and PS3_AB_WHAT name it */
++    const int want = ab >= 0 ? ab : s_rec_inline_env;
++    if (want == s_rec_inline) return;
++    s_rec_inline = want;
++    s_rec_held = 0;   /* LD_REC_WAKE: what it held back has been replayed (the ring is empty) */
++    g_rec_inline_switch++;
++}
 +static u8* ld_rec_begin(u32 op, size_t payload)
 +{
 +    const u32 bytes = (u32)((sizeof(ld_rec_hdr) + payload + 15u) & ~(size_t)15u);
 +    u64 pos = s_rec_wloc % LD_REC_RING;
 +    const u64 tail = LD_REC_RING - pos;
++    if (s_rec_inline) {   /* LD_REC_INLINE: built in the empty ring, replayed by ld_rec_end; the positions stay */
++        s_rec_last_op = op;
++        ld_rec_hdr* h = (ld_rec_hdr*)(s_rec_ring + (tail < bytes ? 0 : pos));
++        h->op = op; h->bytes = bytes;
++        s_rec_inl_hdr = h;
++        return (u8*)(h + 1);
++    }
 +    const u64 need = bytes + (tail < bytes ? tail : 0);
 +    unsigned n = 0;
 +    s_rec_last_op = op;
@@ -62778,7 +63133,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +        while (s_rec_wloc + need - s_rec_w.rd_seen > LD_REC_RING) {
 +            s_rec_w.rd_seen = ld_rec_load(&s_rec_rd);
 +            if (s_rec_wloc + need - s_rec_w.rd_seen <= LD_REC_RING) break;
-+            if (s_rec_sleeping) SetEvent(s_rec_wake);
++            if (s_rec_sleeping) ld_rec_wake_sleeper();   /* SetEvent, counted for [ld-rec-wake] */
 +            if (++n & 63) YieldProcessor(); else SwitchToThread();
 +        }
 +        rsx_fg_wait_end("renderer: recording ring full", &w);
@@ -62793,9 +63148,11 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +    s_rec_wloc += bytes;
 +    return (u8*)(h + 1);
 +}
++static void ld_rec_exec(const ld_rec_hdr* h);
 +static void ld_rec_end(void)
 +{
 +    g_rec_ops++;
++    if (s_rec_inline) { g_rec_inline_ops++; ld_rec_exec(s_rec_inl_hdr); return; }   /* LD_REC_INLINE */
 +    /* A draw (or a dispatch) publishes itself and the state calls queued before it; so does every
 +     * LD_REC_BATCH_MAX-th call in a run without one. LD_REC_BATCH=0: every call, as before. */
 +    if (!s_rec_batch || s_rec_last_op == RO_DRAW || s_rec_last_op == RO_DRAWIDX ||
@@ -62808,18 +63165,19 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +    if (!s_rec_on) return;
 +    ld_rec_publish_pending();                    /* LD_REC_BATCH: it can only replay what it was told of */
 +    ld_rec_mode();
-+    if (ld_rec_load(&s_rec_rd) == s_rec_wloc) return;
++    if (ld_rec_load(&s_rec_rd) == s_rec_wloc) { ld_rec_inline_pick(); return; }   /* the ring is empty */
 +    LARGE_INTEGER t0, t1; QueryPerformanceCounter(&t0);
 +    RSX_FG_WAIT(w);                              /* [fgv3] */
 +    unsigned n = 0;
 +    while (ld_rec_load(&s_rec_rd) != s_rec_wloc) {
-+        if (s_rec_sleeping) SetEvent(s_rec_wake);
++        if (s_rec_sleeping) ld_rec_wake_sleeper();   /* SetEvent, counted for [ld-rec-wake] */
 +        if (++n & 63) YieldProcessor(); else SwitchToThread();
 +    }
 +    rsx_fg_wait_end("renderer: wait for the recording thread", &w);
 +    QueryPerformanceCounter(&t1);
 +    g_rec_sync_qpc += (unsigned long long)(t1.QuadPart - t0.QuadPart);
 +    g_rsw_n[s_rsw_why]++; g_rsw_qpc[s_rsw_why] += t1.QuadPart - t0.QuadPart;   /* [pool2] */
++    ld_rec_inline_pick();                        /* LD_REC_INLINE: the ring is empty now */
 +}
 +
 +typedef struct { UINT n, pad; D3D12_RESOURCE_BARRIER b[1]; } ro_barrier;
@@ -63004,7 +63362,14 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +    { const char* e = getenv("LD_REC_SPIN"); if (e && *e) spin_env = atoi(e); }
 +    u8* const ring = s_rec_ring;   /* set before this thread starts; not read from its shared line per call */
 +    for (;;) {
-+        const unsigned spin_max = spin_env >= 0 ? (unsigned)spin_env : ps3_host_spin_sleep() ? 256u : 4096u;
++        unsigned spin_max = spin_env >= 0 ? (unsigned)spin_env : ps3_host_spin_sleep() ? 256u : 4096u;
++        /* perf19 walker: PS3_AB_WHAT=recspin alternates the pauses between the default count (off) and
++         * LD_REC_SPIN, 0 when unset (on). After every batch the default 256 pauses cost ~10-15 us of an E-core,
++         * and with LD_REC_BATCH that is about once a draw; the profile of an 8-E-core race start has two
++         * thirds of this thread's running time in this loop. Changes only how long it watches before it sleeps. */
++        { extern int ps3_ab_on(const char* what);
++          const int sab = ps3_ab_on("recspin");
++          if (sab >= 0) spin_max = sab ? (spin_env >= 0 ? (unsigned)spin_env : 0u) : (ps3_host_spin_sleep() ? 256u : 4096u); }
 +        const int fast = s_rec_fast_l.v;
 +#define LD_REC_WR() (fast ? ld_rec_load(&s_rec_wr) : (u64)InterlockedCompareExchange64(&s_rec_wr, 0, 0))
 +        u64 wr = LD_REC_WR();
@@ -63065,6 +63430,18 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +    s_rec_vtbl.IASetPrimitiveTopology = pr_IASetPrimitiveTopology; s_rec_vtbl.IASetIndexBuffer = pr_IASetIndexBuffer;
 +    s_rec_vtbl.EndQuery = pr_EndQuery; s_rec_vtbl.ResolveQueryData = pr_ResolveQueryData;
 +    s_rec_proxy.lpVtbl = &s_rec_vtbl;
++    { const char* w = getenv("LD_REC_WAKE");   /* perf19: wake a sleeping recorder every n-th publish only */
++      int n = w && *w ? atoi(w) : 8;   /* unset: every 8th (the default since perf19); 0 = every publish, as before */
++      if (n == 1) n = 8;
++      if (n < 0) n = 0;
++      if (n > 256) n = 256;
++      s_rec_wake_n = s_rec_wake_env = n;
++      if (n && w && *w) fprintf(stderr, "[ld-rec] a sleeping recording thread is woken every %d publishes, at the end of a FIFO pass "
++                             "and whenever the walker waits for it (LD_REC_WAKE)\n", n); }
++    { const char* v = getenv("LD_REC_INLINE");   /* perf19 walker: the walker replays the calls itself */
++      s_rec_inline_env = v && *v && atoi(v) != 0;
++      if (s_rec_inline_env) fprintf(stderr, "[ld-rec] the walker replays the recorded calls itself from the first list "
++                                            "sync on; the recording thread idles (LD_REC_INLINE)\n"); }
 +    HANDLE t = CreateThread(NULL, 1u << 20, ld_rec_worker, NULL, 0, NULL);
 +    if (!t) return;
 +    SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL);
@@ -63210,7 +63587,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      const LONGLONG flush_begin = ld_profile_qpc();
      g_ld_profile.total.flush_reason[reason]++;
-@@ -1727,7 +4322,12 @@
+@@ -1727,7 +4455,12 @@
  #else
      (void)reason;
  #endif
@@ -63224,7 +63601,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (FAILED(close_hr)) {
          fprintf(stderr,
                  "[d3d-fail] command-list Close hr=0x%08lX frame=%u\n",
-@@ -1736,8 +4336,10 @@
+@@ -1736,8 +4469,10 @@
          g.ready = 0;
          return;
      }
@@ -63237,7 +63614,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      const u64 v = ++g.fence_value;
      const HRESULT signal_hr =
          g.queue->lpVtbl->Signal(g.queue, g.fence, v);
-@@ -1749,13 +4351,15 @@
+@@ -1749,13 +4484,15 @@
          g.ready = 0;
          return;
      }
@@ -63255,7 +63632,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          if (FAILED(event_hr)) {
              fprintf(stderr,
                      "[d3d-fail] fence SetEventOnCompletion "
-@@ -1765,13 +4369,64 @@
+@@ -1765,13 +4502,64 @@
              g.ready = 0;
              return;
          }
@@ -63321,7 +63698,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ld_drain_info_queue("flush");
      /* Dynamic guest textures can replace a cached D3D resource while an
       * earlier draw in this command list still references the old one.  The
-@@ -1780,9 +4435,15 @@
+@@ -1780,9 +4568,15 @@
      for (u32 i = 0; i < g.n_retired_textures; i++)
          g.retired_textures[i]->lpVtbl->Release(g.retired_textures[i]);
      g.n_retired_textures = 0;
@@ -63337,7 +63714,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      const u64 flush_ticks = (u64)(ld_profile_qpc() - flush_begin);
      g_ld_profile.total.flush_qpc += flush_ticks;
-@@ -1822,6 +4483,23 @@
+@@ -1822,6 +4616,23 @@
          if (lh) { idx |= (y & 1) << shift; y >>= 1; shift++; lh--; }
      }
      return idx;
@@ -63361,7 +63738,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  static u8 remap_comp(const u8 s[4], u32 remap, u32 comp)
  {
-@@ -1903,6 +4581,7 @@
+@@ -1903,6 +4714,7 @@
          break;
      }
      case TEX_FMT_DEPTH24_D8: s[0] = 255; s[1] = s[2] = s[3] = p[0]; break;
@@ -63369,7 +63746,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      default: s[0] = p[0]; s[1] = p[1]; s[2] = p[2]; s[3] = p[3]; break;
      }
      d[0] = remap_comp(s, remap, 1);
-@@ -1912,6 +4591,75 @@
+@@ -1912,6 +4724,75 @@
  }
  
  typedef struct { u32 w, h; const u8* data; u32 row_bytes, rows; } tex_level_t;
@@ -63445,7 +63822,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
  static ID3D12Resource* create_texture_mipped(DXGI_FORMAT fmt, const tex_level_t* lv, u32 n)
  {
-@@ -1921,20 +4669,22 @@
+@@ -1921,20 +4802,22 @@
      rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
      rd.Width = lv[0].w; rd.Height = lv[0].h; rd.DepthOrArraySize = 1;
      rd.MipLevels = (u16)n; rd.Format = fmt; rd.SampleDesc.Count = 1;
@@ -63474,7 +63851,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          src.PlacedFootprint.Offset = start;
          src.PlacedFootprint.Footprint.Format = fmt;
          src.PlacedFootprint.Footprint.Width = lv[m].w;
-@@ -1944,7 +4694,7 @@
+@@ -1944,7 +4827,7 @@
          dst.pResource = tex; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
          dst.SubresourceIndex = m;
          g.list->lpVtbl->CopyTextureRegion(g.list, &dst, 0, 0, 0, &src, NULL);
@@ -63483,7 +63860,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
          g_ld_profile.total.texture_upload_bytes +=
              (u64)pitch * lv[m].rows;
-@@ -1971,8 +4721,8 @@
+@@ -1971,8 +4854,8 @@
      rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
      rd.Width = lv[0].w; rd.Height = lv[0].h; rd.DepthOrArraySize = 6;
      rd.MipLevels = (u16)n_mips; rd.Format = fmt; rd.SampleDesc.Count = 1;
@@ -63494,7 +63871,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
              D3D12_RESOURCE_STATE_COPY_DEST, NULL,
              &IID_ID3D12Resource, (void**)&tex)))
-@@ -1981,17 +4731,22 @@
+@@ -1981,17 +4864,22 @@
          for (u32 mip = 0; mip < n_mips; mip++) {
              const tex_level_t* level = &lv[face * n_mips + mip];
              const u32 pitch = (level->row_bytes + 255) & ~255u;
@@ -63522,7 +63899,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
              src.PlacedFootprint.Offset = start;
              src.PlacedFootprint.Footprint.Format = fmt;
-@@ -2004,7 +4759,7 @@
+@@ -2004,7 +4892,7 @@
              dst.SubresourceIndex = face * n_mips + mip;
              g.list->lpVtbl->CopyTextureRegion(
                  g.list, &dst, 0, 0, 0, &src, NULL);
@@ -63531,7 +63908,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
              g_ld_profile.total.texture_upload_bytes +=
                  (u64)pitch * level->rows;
-@@ -2022,10 +4777,99 @@
+@@ -2022,10 +4910,99 @@
      return tex;
  }
  
@@ -63631,7 +64008,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  static u32 texture_source_span(const rsx_dsp_texture* t)
-@@ -2044,14 +4888,30 @@
+@@ -2044,14 +5021,30 @@
      case TEX_FMT_G8B8: texel_size = 2; break;
      case RSX_TEX_FMT_W16Z16Y16X16_FLOAT: texel_size = 8; break;
      case TEX_FMT_A8R8G8B8:
@@ -63663,7 +64040,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* A pitch-linear (LN) texture cannot carry a mip chain -- the RSX samples
       * only its base level and ignores the mipmap count in SET_TEXTURE_FORMAT.
       * Honouring that count instead walks `off += pitch * mh` through whatever
-@@ -2077,6 +4937,8 @@
+@@ -2077,6 +5070,8 @@
      for (u32 m = 0; m < n_mips; m++) {
          if (block_size)
              span += ((mw + 3) / 4) * block_size * ((mh + 3) / 4);
@@ -63672,7 +64049,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          else {
              const u32 pitch = (m == 0 && linear && t->pitch)
                  ? t->pitch : mw * texel_size;
-@@ -2086,10 +4948,20 @@
+@@ -2086,10 +5081,20 @@
          mw = mw > 1 ? mw >> 1 : 1;
          mh = mh > 1 ? mh >> 1 : 1;
      }
@@ -63693,7 +64070,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  {
      const u32 span = texture_source_span(t);
      const u8* src = span ? guest_ptr(t->location, t->offset, span) : NULL;
-@@ -2125,20 +4997,397 @@
+@@ -2125,20 +5130,397 @@
  
      /* One hash per cached texture per presented frame.  Word-at-a-time FNV is
       * deliberately cheap; this is a mutation detector, not a content ID. */
@@ -64104,7 +64481,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  static ID3D12Resource* decode_guest_texture(const rsx_dsp_texture* t, u32 remap)
-@@ -2146,8 +5395,19 @@
+@@ -2146,8 +5528,19 @@
      const u32 base_fmt = t->format & TEX_FMT_BASE_MASK & ~(u32)TEX_FMT_UNNORM;
      const int linear = (t->format & TEX_FMT_LINEAR) != 0;
      const u32 w = t->width, h = t->height;
@@ -64125,7 +64502,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      u32 n_mips = t->mipmaps ? t->mipmaps : 1;
      if (n_mips > 14) n_mips = 14;
      /* A pitch-linear (LN) texture cannot carry a mip chain -- the RSX samples
-@@ -2172,6 +5432,18 @@
+@@ -2172,6 +5565,18 @@
          const u32 total = texture_source_span(t);
          const u8* src = guest_ptr(t->location, t->offset, total);
          if (!src) return NULL;
@@ -64144,7 +64521,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          if (t->cubemap) {
              n_mips = 1;
              for (u32 d = (w < h ? w : h) / 4; d > 1; d >>= 1)
-@@ -2201,9 +5473,19 @@
+@@ -2201,9 +5606,19 @@
              return create_texture_cube(dxgi, cube_levels, n_mips);
          }
          tex_level_t levels[14];
@@ -64165,7 +64542,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              levels[n].w = (mw + 3) & ~3u;
              levels[n].h = (mh + 3) & ~3u;
              levels[n].data = src + off;
-@@ -2215,7 +5497,14 @@
+@@ -2215,7 +5630,14 @@
              mw = mw > 1 ? mw >> 1 : 1;
              mh = mh > 1 ? mh >> 1 : 1;
          }
@@ -64181,7 +64558,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      }
  
      u32 texel_size;
-@@ -2226,6 +5515,7 @@
+@@ -2226,6 +5648,7 @@
      case TEX_FMT_R5G6B5:
      case TEX_FMT_G8B8: texel_size = 2; break;
      case TEX_FMT_A8R8G8B8:
@@ -64189,7 +64566,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      case TEX_FMT_DEPTH24_D8: texel_size = 4; break;
      case RSX_TEX_FMT_W16Z16Y16X16_FLOAT: texel_size = 8; break;
      default: return NULL;
-@@ -2243,6 +5533,7 @@
+@@ -2243,6 +5666,7 @@
          }
          if (n_mips > available_mips) n_mips = available_mips;
          const u32 face_span = span / 6;
@@ -64197,7 +64574,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          u8* rgba[6 * 14] = {0};
          tex_level_t cube_levels[6 * 14];
          u32 level = 0;
-@@ -2252,33 +5543,43 @@
+@@ -2252,33 +5676,43 @@
              for (u32 mip = 0; mip < n_mips; mip++) {
                  const u32 pitch = (mip == 0 && linear && t->pitch)
                      ? t->pitch : mw * texel_size;
@@ -64249,7 +64626,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  if (mw == 1 && mh == 1) break;
                  mw = mw > 1 ? mw >> 1 : 1;
                  mh = mh > 1 ? mh >> 1 : 1;
-@@ -2286,12 +5587,15 @@
+@@ -2286,12 +5720,15 @@
          }
          ID3D12Resource* resource = (!oom && level == 6 * n_mips)
              ? create_texture_cube(
@@ -64266,7 +64643,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      u8* rgba[14] = {0};
      tex_level_t levels[14];
      u32 mw = w, mh = h, off = 0, n = 0;
-@@ -2299,9 +5603,13 @@
+@@ -2299,9 +5736,13 @@
      for (u32 m = 0; m < n_mips; m++) {
          const u32 pitch = (m == 0 && linear && t->pitch)
              ? t->pitch : mw * texel_size;
@@ -64282,7 +64659,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          const u8* level_src = src + off;
          /* LD_PLANE_DUMP=1: write the first few big single-channel (B8) planes
           * straight out as PGM, exactly as the guest laid them down. Settles
-@@ -2322,13 +5630,19 @@
+@@ -2322,13 +5763,19 @@
                }
                pdn++;
            } }
@@ -64305,7 +64682,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              }
          /* LD_TEXRGBA_DUMP=1: the DECODED level-0 RGBA, with a non-black count
           * and the remap that produced it.
-@@ -2375,16 +5689,16 @@
+@@ -2375,16 +5822,16 @@
          levels[n].w = mw;
          levels[n].h = mh;
          levels[n].data = rgba[n];
@@ -64325,7 +64702,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (u32 m = 0; m < n; m++) free(rgba[m]);
      return resource;
  }
-@@ -2396,7 +5710,15 @@
+@@ -2396,7 +5843,15 @@
      const LONGLONG begin = ld_profile_qpc();
      g_ld_profile.total.texture_decode_calls++;
  #endif
@@ -64341,7 +64718,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      g_ld_profile.total.texture_decode_qpc +=
          (u64)(ld_profile_qpc() - begin);
-@@ -2410,7 +5732,32 @@
+@@ -2410,7 +5865,32 @@
      const int compressed = base_fmt == TEX_FMT_DXT1 ||
                             base_fmt == TEX_FMT_DXT23 ||
                             base_fmt == TEX_FMT_DXT45;
@@ -64375,7 +64752,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          static const u32 sel2d3d[4] = { 3, 0, 1, 2 };
          static const u32 out2comp[4] = { 1, 2, 3, 0 };
          u32 mapping[4];
-@@ -2422,6 +5769,31 @@
+@@ -2422,6 +5902,31 @@
          }
          D3D12_SHADER_RESOURCE_VIEW_DESC desc = {0};
          desc.Format = !compressed ? DXGI_FORMAT_R8G8B8A8_UNORM
@@ -64407,7 +64784,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                      : base_fmt == TEX_FMT_DXT1 ? DXGI_FORMAT_BC1_UNORM
                      : base_fmt == TEX_FMT_DXT23 ? DXGI_FORMAT_BC2_UNORM
                                                  : DXGI_FORMAT_BC3_UNORM;
-@@ -2460,9 +5832,384 @@
+@@ -2460,9 +5965,384 @@
      }
  }
  
@@ -64792,7 +65169,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static u32 texture_srv_slot(const rsx_dsp_texture* t)
  {
      const u32 remap = t->remap & 0xFFFF;
-@@ -2470,15 +6217,38 @@
+@@ -2470,15 +6350,38 @@
      if (refresh_enabled < 0)
          refresh_enabled = getenv("RSX_NO_TEX_REFRESH") ? 0 : 1;
  
@@ -64834,7 +65211,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              int readable = 0;
              const u64 hash = texture_content_hash(t, &readable);
              /* LD_TEX_RACE=1: hash the SAME source twice, back to back. The two
-@@ -2526,10 +6296,18 @@
+@@ -2526,10 +6429,18 @@
                                t->pitch);
                } }
              entry->last_hash_frame = g_ld_frames;
@@ -64855,7 +65232,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                      ID3D12Resource* old = entry->tex;
                      entry->tex = replacement;
                      entry->content_hash = hash;
-@@ -2546,6 +6324,7 @@
+@@ -2546,6 +6457,7 @@
                  }
              }
          }
@@ -64863,7 +65240,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          entry->last_use_serial = ++g_ld_texture_use_serial;
          return entry->tex ? SRV_TEXTURE_BASE + i : SRV_WHITE;
      }
-@@ -2591,31 +6370,40 @@
+@@ -2591,31 +6503,40 @@
      replacement.pitch = t->pitch;
      replacement.remap = remap;
      replacement.cubemap = t->cubemap;
@@ -64908,7 +65285,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      }
      return replacement.tex ? SRV_TEXTURE_BASE + index : SRV_WHITE;
  }
-@@ -2838,8 +6626,165 @@
+@@ -2838,8 +6759,165 @@
  /* fp constants are stored as raw bits; the shader reads them as floats. */
  static float ld_c2f(u32 bits) { float f; memcpy(&f, &bits, sizeof f); return f; }
  
@@ -65076,7 +65453,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  {
      if (!want_w) want_w = g.width;
      if (!want_h) want_h = g.height;
-@@ -2865,11 +6810,11 @@
+@@ -2865,11 +6943,11 @@
       * aliasing, the fix is one surface plus a copy on redeclare -- not going
       * back to destroying content. */
      u32 slot = MAX_SURFACES;
@@ -65093,7 +65470,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* Never destroy a usable render target because a malformed live command
       * briefly decoded a guest pointer as clip dimensions.  The known-good
       * orphanage stream never exceeds 1280x1024; D3D12 rejects the observed
-@@ -2886,31 +6831,45 @@
+@@ -2886,31 +6964,45 @@
                      slot < MAX_SURFACES ? "existing" : "none");
          return slot < MAX_SURFACES ? slot : LD_INVALID_SURFACE;
      }
@@ -65152,7 +65529,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          g.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
          D3D12_RESOURCE_STATE_RENDER_TARGET, &cv,
          &IID_ID3D12Resource, (void**)&replacement);
-@@ -2925,8 +6884,9 @@
+@@ -2925,8 +7017,9 @@
                      (unsigned long)create_hr, (unsigned long)removed,
                      slot, g.n_surfaces);
          }
@@ -65164,7 +65541,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      }
      /* Draws already recorded in the open command list can still reference
       * the old render target.  Release it only after ld_flush fences that list,
-@@ -2939,19 +6899,74 @@
+@@ -2939,19 +7032,74 @@
      }
      for (u32 j = 0; j < LD_SWIN_PER; j++)   /* windows are sized and typed for the old resource */
          if (s->swin[j].tex) { retire_texture(s->swin[j].tex); s->swin[j].tex = NULL; }
@@ -65241,7 +65618,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  /* A texture smaller than the colour surface it aliases reads the surface's memory texel for
-@@ -2984,7 +6999,7 @@
+@@ -2984,7 +7132,7 @@
      switch (format & TEX_FMT_BASE_MASK) {
      case RSX_TEX_FMT_B8: return 1u;
      case RSX_TEX_FMT_A1R5G5B5: case RSX_TEX_FMT_A4R4G4B4: case RSX_TEX_FMT_R5G6B5: case RSX_TEX_FMT_G8B8: return 2u;
@@ -65250,7 +65627,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          return 4u;
      case RSX_TEX_FMT_W16Z16Y16X16_FLOAT: return 8u;
      case RSX_TEX_FMT_W32Z32Y32X32_FLOAT: return 16u;
-@@ -2992,12 +7007,26 @@
+@@ -2992,12 +7140,26 @@
      }
  }
  static u64 g_ld_swin_copies;
@@ -65279,7 +65656,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (w > s->w || h > s->h) return -1;
      const u32 sb = s->fmt == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u : 4u;   /* the surface formats live-draw creates */
      const u32 tb = ld_tex_texel_bytes(t->format);
-@@ -3012,11 +7041,32 @@
+@@ -3012,11 +7174,32 @@
          }
          return -1;
      }
@@ -65313,7 +65690,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          k = 0;
          for (u32 j = 1; j < LD_SWIN_PER; j++)
              if (!s->swin[j].tex || (s->swin[k].tex && s->swin[j].used < s->swin[k].used)) k = j;
-@@ -3024,12 +7074,13 @@
+@@ -3024,12 +7207,13 @@
          s->swin[k].tex = NULL;
          D3D12_RESOURCE_DESC rd;
          s->tex->lpVtbl->GetDesc(s->tex, &rd);              /* the surface's format and sample count */
@@ -65329,7 +65706,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL, &IID_ID3D12Resource, (void**)&wt))) {
              static u32 n_fail;
              if (n_fail++ < 8)
-@@ -3037,7 +7088,7 @@
+@@ -3037,7 +7221,7 @@
                          w, h);
              return -1;
          }
@@ -65338,7 +65715,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          s->swin[k].wgen = s->swin_wgen - 1u;
          srv_write(SRV_SURF_WIN_BASE + si * LD_SWIN_PER + k, wt);
          static u32 n_log;
-@@ -3045,6 +7096,7 @@
+@@ -3045,6 +7229,7 @@
              fprintf(stderr, "[swin] %u:0x%X surface %ux%u pitch=%u -> window %ux%u (slot %u.%u)\n",
                      s->location, s->offset, s->w, s->h, s->pitch, w, h, si, k);
      }
@@ -65346,7 +65723,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (dbg) {
          static u32 n_hit;
          if (n_hit++ < 24)
-@@ -3069,8 +7121,19 @@
+@@ -3069,8 +7254,19 @@
          D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
          dst.pResource = s->swin[k].tex; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
          src.pResource = s->tex;         src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -65367,7 +65744,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
          b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
          b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-@@ -3083,6 +7146,68 @@
+@@ -3083,6 +7279,68 @@
      return (int)(SRV_SURF_WIN_BASE + si * LD_SWIN_PER + k);
  }
  
@@ -65436,7 +65813,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  /* A draw that samples its own render target. RSX reads and writes the same
   * surface in one pass (GH3's post pass reads the scene at 0x200000 while
   * drawing into 0x200000); D3D12 cannot, and the lookup used to fall back to
-@@ -3092,6 +7217,7 @@
+@@ -3092,6 +7350,7 @@
  static u32 surface_feedback_srv(u32 slot)
  {
      surface_t* s = &g.surfaces[slot];
@@ -65444,7 +65821,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!s->tex) return SRV_WHITE;
      D3D12_RESOURCE_BARRIER b[2] = {0};
      for (int k = 0; k < 2; k++) {
-@@ -3099,13 +7225,15 @@
+@@ -3099,13 +7358,15 @@
          b[k].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
      }
      int fresh = 0;
@@ -65461,7 +65838,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  g.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
                  D3D12_RESOURCE_STATE_COPY_DEST, NULL,
                  &IID_ID3D12Resource, (void**)&s->fb_tex))) {
-@@ -3122,7 +7250,17 @@
+@@ -3122,7 +7383,17 @@
      b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
      b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
      g.list->lpVtbl->ResourceBarrier(g.list, fresh ? 1 : 2, b);
@@ -65479,7 +65856,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
      b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
      b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-@@ -3131,18 +7269,176 @@
+@@ -3131,18 +7402,176 @@
      return SRV_FEEDBACK_BASE + slot;
  }
  
@@ -65663,7 +66040,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  /* NV3089 scaled-image blit whose SOURCE is a live surface: the pixels exist
-@@ -3299,19 +7595,19 @@
+@@ -3299,19 +7728,19 @@
      b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
      g.list->lpVtbl->ResourceBarrier(g.list, 1, &b);
      const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(LD_SWAP_BUFFERS + di);
@@ -65690,7 +66067,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      g.list->lpVtbl->DrawInstanced(g.list, 3, 1, 0, 0);
      b.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
      b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-@@ -3412,7 +7708,292 @@
+@@ -3412,7 +7841,292 @@
      return pso;
  }
  
@@ -65984,7 +66361,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
   * destination surface rect (dx,dy,dw,dh). Returns 1 when recorded. */
  static int ld_scaled_blit(u32 si, float sx, float sy, float sw, float sh,
                            u32 di, u32 dx, u32 dy, u32 dw, u32 dh)
-@@ -3420,6 +8001,8 @@
+@@ -3420,6 +8134,8 @@
      surface_t* s = &g.surfaces[si];
      surface_t* d = &g.surfaces[di];
      if (!s->tex || !d->tex || !s->w || !s->h || !dw || !dh) return 0;
@@ -65993,7 +66370,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ID3D12PipelineState* pso = ld_scaled_blit_pso(d->fmt);
      if (!pso) return 0;
      u32 slots[SRV_TABLE_SIZE];
-@@ -3437,20 +8020,20 @@
+@@ -3437,20 +8153,20 @@
      g.list->lpVtbl->ResourceBarrier(g.list, 1, &b);
  
      D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(LD_SWAP_BUFFERS + di);
@@ -66021,7 +66398,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      g.list->lpVtbl->DrawInstanced(g.list, 3, 1, 0, 0);
  
      b.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-@@ -3484,6 +8067,7 @@
+@@ -3484,6 +8200,7 @@
          si = (int)i; gx = (d % src_pitch) / 4u; gy = d / src_pitch;
      }
      if (si < 0) return 0;
@@ -66029,7 +66406,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* Destination: the display buffer this tile writes into. */
      int bi = -1;
      for (u32 b = 0; b < 8; b++) {
-@@ -3498,6 +8082,7 @@
+@@ -3498,6 +8215,7 @@
      const u32 slot = surface_get(db->location, db->offset, db->width, db->height, g.surfaces[si].fmt);
      if (slot == LD_INVALID_SURFACE || (int)slot == si) return 0;
      surface_t* dst = &g.surfaces[slot];
@@ -66037,7 +66414,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (scaled) {
          /* Source extent in the blit's source units, which match host pixels
           * for a surface the host renders at its guest size. */
-@@ -3519,6 +8104,11 @@
+@@ -3519,6 +8237,11 @@
      if (sx + w * k > g.surfaces[si].w) w = (g.surfaces[si].w - sx) / k;
      if (sy + h * k > g.surfaces[si].h) h = (g.surfaces[si].h - sy) / k;
      if (!w || !h) return 0;
@@ -66049,7 +66426,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (k > 1) {
          if (!ld_downsample((u32)si, sx, sy, k, slot, dx, dy, w, h)) return 0;
          ld_surface_note_write(slot, LD_SURFACE_WRITE_COPY);
-@@ -3539,6 +8129,7 @@
+@@ -3539,6 +8262,7 @@
      dl.pResource = dst->tex; dl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
      D3D12_BOX box = { sx, sy, 0, sx + w, sy + h, 1 };
      g.list->lpVtbl->CopyTextureRegion(g.list, &dl, dx, dy, 0, &sl, &box);
@@ -66057,7 +66434,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (int q = 0; q < 2; q++) {
          b[q].Transition.StateBefore = b[q].Transition.StateAfter;
          b[q].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-@@ -3566,6 +8157,7 @@
+@@ -3566,6 +8290,7 @@
                      fprintf(stderr, "[live-draw] display buffer %u resolves from surface %u (0x%X)\n",
                              b, i, s->offset);
                  d->resolve_src = (int)i + 1;
@@ -66065,7 +66442,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  return;
              }
          }
-@@ -3589,6 +8181,9 @@
+@@ -3589,6 +8314,9 @@
      }
      if (di == si) return -4;
      if (g.surfaces[di].fmt != g.surfaces[si].fmt) return -5;
@@ -66075,7 +66452,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ID3D12Resource* src = g.surfaces[si].tex;
      ID3D12Resource* dst = g.surfaces[di].tex;
      D3D12_RESOURCE_BARRIER b[2] = {0};
-@@ -3605,6 +8200,7 @@
+@@ -3605,6 +8333,7 @@
      d.pResource = dst; d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
      D3D12_BOX box = { sx, sy, 0, sx + w, sy + h, 1 };
      g.list->lpVtbl->CopyTextureRegion(g.list, &d, dx, dy, 0, &s, &box);
@@ -66083,7 +66460,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (int k = 0; k < 2; k++) {
          b[k].Transition.StateBefore = b[k].Transition.StateAfter;
          b[k].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-@@ -3618,12 +8214,27 @@
+@@ -3618,12 +8347,27 @@
  {
      rsx_dsp_surface sf;
      rsx_dsp_get_surface(&g.rsx, &sf);
@@ -66114,7 +66491,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      return slot;
  }
  
-@@ -3670,15 +8281,15 @@
+@@ -3670,15 +8414,15 @@
      hp.Type = D3D12_HEAP_TYPE_DEFAULT;
      D3D12_RESOURCE_DESC rd = {0};
      rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -66133,7 +66510,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, NULL,
              &IID_ID3D12Resource, (void**)&snap))) {
-@@ -3702,8 +8313,412 @@
+@@ -3702,8 +8446,412 @@
      z->snapshot_valid = 0;
  }
  
@@ -66548,7 +66925,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  {
      if (!honor_zeta_track()) return 0;
      /* The DSV must cover the complete live framebuffer/viewport it is bound
-@@ -3713,19 +8728,67 @@
+@@ -3713,19 +8861,67 @@
       * backing remains a separate SRV concern. */
      u32 want_w = rt_w > g.width ? rt_w : g.width;
      u32 want_h = rt_h > g.height ? rt_h : g.height;
@@ -66619,7 +66996,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          if (g.n_zdepths >= MAX_SURFACES) {
              fprintf(stderr, "[zetatrack] live cache full; shared fallback\n");
              return 0;
-@@ -3750,14 +8813,44 @@
+@@ -3750,14 +8946,44 @@
              retire_texture(old->snapshot);
              old->snapshot = NULL;
          }
@@ -66666,7 +67043,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      rd.DepthOrArraySize = 1;
      rd.MipLevels = 1;
      rd.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
-@@ -3769,7 +8862,7 @@
+@@ -3769,7 +8995,7 @@
      cv.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
      cv.DepthStencil.Depth = 1.0f;
      zdepth_t* z = &g.zdepths[slot];
@@ -66675,7 +67052,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
              D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv,
              &IID_ID3D12Resource, (void**)&z->tex);
-@@ -3784,17 +8877,25 @@
+@@ -3784,17 +9010,25 @@
      z->offset = offset;
      z->w = want_w;
      z->h = want_h;
@@ -66705,7 +67082,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      /* D3D12 forbids a partial CopyTextureRegion from a depth/stencil
       * resource.  Keep the replay-proven logical dimensions and resolve the
-@@ -3802,14 +8903,14 @@
+@@ -3802,14 +9036,14 @@
       * not a depth-resource copy operation. */
      D3D12_RESOURCE_DESC snapshot_rd = {0};
      snapshot_rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -66723,7 +67100,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &snapshot_rd,
              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, NULL,
              &IID_ID3D12Resource, (void**)&z->snapshot);
-@@ -3836,8 +8937,153 @@
+@@ -3836,8 +9070,153 @@
              "clip=%ux%u canvas=%ux%u\n",
              slot, location, offset, want_w, want_h,
              rt_w, rt_h, g.width, g.height);
@@ -66877,7 +67254,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  /* Preserve the last completed depth-writing pass before the guest clears or
-@@ -3852,7 +9098,7 @@
+@@ -3852,7 +9231,7 @@
      if (!z->snapshot || !g.depth_snapshot_rootsig ||
          !g.depth_snapshot_pso)
          return 0;
@@ -66886,7 +67263,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      D3D12_GPU_DESCRIPTOR_HANDLE source_table, destination_table;
      if (!depth_snapshot_descriptors(
-@@ -3886,8 +9132,8 @@
+@@ -3886,8 +9265,8 @@
      g.list->lpVtbl->ResourceBarrier(g.list, nbar, bars);
  
      ID3D12DescriptorHeap* heaps[] = {g.srv_heap, g.smp_heap};
@@ -66897,7 +67274,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      g.list->lpVtbl->SetComputeRootSignature(
          g.list, g.depth_snapshot_rootsig);
      g.list->lpVtbl->SetComputeRootDescriptorTable(
-@@ -3895,8 +9141,9 @@
+@@ -3895,8 +9274,9 @@
      g.list->lpVtbl->SetComputeRootDescriptorTable(
          g.list, 1, destination_table);
      g.list->lpVtbl->Dispatch(
@@ -66909,7 +67286,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      D3D12_RESOURCE_BARRIER uav_done = {0};
      uav_done.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-@@ -3926,6 +9173,141 @@
+@@ -3926,6 +9306,141 @@
      return 1;
  }
  
@@ -67051,7 +67428,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  /* ---------------------------------------------------------------------------
   * PSO cache (VP+FP+render-state keyed)
   * -----------------------------------------------------------------------*/
-@@ -3939,11 +9321,7 @@
+@@ -3939,11 +9454,7 @@
  static int sampler_table_needs_flush(const u32 slots[SMP_TABLE_SIZE])
  {
      if (g.smp_ring_used < SMP_RING_TABLES) return 0;
@@ -67064,7 +67441,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  static u32 shader_disk_cache_stage_index(u32 stage)
-@@ -3968,6 +9346,11 @@
+@@ -3968,6 +9479,11 @@
              (unsigned long long)g_ld_shader_disk_rejects);
  }
  
@@ -67076,7 +67453,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static int shader_disk_cache_prepare(void)
  {
      if (g_ld_shader_disk_ready >= 0)
-@@ -4006,6 +9389,15 @@
+@@ -4006,6 +9522,15 @@
      g_ld_shader_disk_ready = 1;
      fprintf(stderr, "[shader-disk-cache] enabled dir='%s' version=%u\n",
              g_ld_shader_disk_dir, SHADER_DISK_CACHE_VERSION);
@@ -67092,7 +67469,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      return 1;
  }
  
-@@ -4021,11 +9413,270 @@
+@@ -4021,11 +9546,270 @@
      return length > 0 && length < MAX_PATH;
  }
  
@@ -67363,7 +67740,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!shader_disk_cache_path(path, stage, hash, source_length))
          return NULL;
  
-@@ -4076,6 +9727,62 @@
+@@ -4076,6 +9860,62 @@
      return blob;
  }
  
@@ -67426,7 +67803,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static void shader_disk_cache_store(
      u32 stage, const char* source, u32 source_length, u64 hash,
      ID3DBlob* blob)
-@@ -4104,25 +9811,30 @@
+@@ -4104,25 +9944,30 @@
      header.blob_length = (u32)blob_length;
      header.source_hash = hash;
  
@@ -67475,7 +67852,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  static u64 ld_hash_structural_render_state(
-@@ -4163,6 +9875,10 @@
+@@ -4163,6 +10008,10 @@
      LD_HASH_RENDER_FIELD(bs_fail);
      LD_HASH_RENDER_FIELD(bs_zfail);
      LD_HASH_RENDER_FIELD(bs_zpass);
@@ -67486,7 +67863,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #undef LD_HASH_RENDER_FIELD
      return hash;
  }
-@@ -4403,6 +10119,1226 @@
+@@ -4403,6 +10252,1226 @@
      return mask;
  }
  
@@ -68713,7 +69090,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static ID3D12PipelineState* build_pso(
      const char* vs_hlsl, const char* ps_hlsl, const render_state_t* rs,
      const rsx_vertex_layout_plan* masked_layout, int packed_offsets)
-@@ -4416,6 +11352,15 @@
+@@ -4416,6 +11485,15 @@
          vs_hlsl, vs_length, 1469598103934665603ull);
      const u64 ps_hash = fnv1a(
          ps_hlsl, ps_length, 1469598103934665603ull);
@@ -68729,7 +69106,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      ld_profile_note_hlsl(
          vs_hlsl, g_ld_profile.vs_hashes, &g_ld_profile.n_vs_hashes,
-@@ -4548,41 +11493,19 @@
+@@ -4548,41 +11626,19 @@
          err = NULL;
      }
      D3D12_INPUT_ELEMENT_DESC il[16];
@@ -68777,7 +69154,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      g_ld_profile.total.create_pso_qpc +=
          (u64)(ld_profile_qpc() - create_begin);
-@@ -4601,6 +11524,11 @@
+@@ -4601,9 +11657,81 @@
              ld_dump_dred("CreateGraphicsPipelineState", hr);
      }
      vs->lpVtbl->Release(vs); ps->lpVtbl->Release(ps);
@@ -68789,7 +69166,119 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      return SUCCEEDED(hr) ? pso : NULL;
  }
  
-@@ -4641,21 +11569,533 @@
++/* perf19 walker switches (all off by default; each read once, then followed once a present by ld_w19_refresh,
++ * where an in-race A/B through ps3_ab_on can flip it). [w19] lines with GCM_DRAIN_STAT=1.
++ *   LD_VP_LAYOUT_MEMO  1: the vertex program's input mask by its bytes (ld_current_vertex_layout); 2: compare.
++ *   LD_VC_MIN=<refs>   draws with fewer index / vertex references than this skip the vertex cache (1 = 384).
++ *   LD_TEX_HASH_SMALL=<bytes>  textures this small are hashed at their first bind in a frame instead of a write
++ *                      check (1 = 16384); value 2 = 16384 and compare.
++ *   LD_VC_SKIPNEW=1    indexed draws from index-array places whose keys are new every frame skip the vertex
++ *                      cache lookup (ld_vc_find). */
++static struct {
++    int vplm_env, vplm;          /* LD_VP_LAYOUT_MEMO as read (-2 = not yet), and now (0/1/2) */
++    int vcmin_env; u32 vcmin;    /* LD_VC_MIN as read, and the threshold now (0 = off) */
++    int texs_env; u32 texs; int texs_cmp;   /* LD_TEX_HASH_SMALL as read, the size now (0 = off), compare mode */
++    int vcskip_env, vcskip;      /* LD_VC_SKIPNEW as read, and now */
++} s_w19 = { -2, 0, 0, 0, 0, 0, 0, 0, 0 };
++/* [w19] counters, per 5 s window (stats block): [0] layouts asked, [1] answered by the memo, [2] compare
++ * differences (since the start), [3] draws that left the vertex cache, [4] their references, [5] small
++ * textures hashed without a write check, [6] compare: write check said unwritten but the content had changed
++ * (since the start), [7] compare: small textures looked at both ways, [8] draws whose lookup LD_VC_SKIPNEW
++ * passed over. */
++unsigned long long g_w19[10];
++int g_w19_mode;   /* the four as bits for the stats line: 1 layout memo, 2 vertex cache minimum, 4 small textures, 8 skip new */
++static void ld_w19_refresh(void)
++{
++    if (s_w19.vplm_env == -2) {
++        const char* e = getenv("LD_VP_LAYOUT_MEMO");
++        s_w19.vplm_env = e && *e ? atoi(e) : 0;
++        if (s_w19.vplm_env < 0 || s_w19.vplm_env > 2) s_w19.vplm_env = 1;
++        e = getenv("LD_VC_MIN");
++        s_w19.vcmin_env = e && *e ? atoi(e) : 0;
++        if (s_w19.vcmin_env == 1) s_w19.vcmin_env = 384;
++        if (s_w19.vcmin_env < 0) s_w19.vcmin_env = 0;
++        e = getenv("LD_TEX_HASH_SMALL");
++        s_w19.texs_env = e && *e ? atoi(e) : 0;
++        if (s_w19.texs_env < 0) s_w19.texs_env = 0;
++        e = getenv("LD_VC_SKIPNEW");
++        s_w19.vcskip_env = e && *e && atoi(e) != 0;
++        if (s_w19.vplm_env || s_w19.vcmin_env || s_w19.texs_env || s_w19.vcskip_env)
++            fprintf(stderr, "[w19] vertex program layout memo %d (LD_VP_LAYOUT_MEMO), vertex cache only from %d references "
++                            "(LD_VC_MIN), textures up to %d bytes hashed without a write check%s (LD_TEX_HASH_SMALL), "
++                            "lookups of index places with only new keys passed over %d (LD_VC_SKIPNEW)\n",
++                    s_w19.vplm_env, s_w19.vcmin_env, s_w19.texs_env == 1 || s_w19.texs_env == 2 ? 16384 : s_w19.texs_env,
++                    s_w19.texs_env == 2 ? ", compared with it" : "", s_w19.vcskip_env);
++    }
++    extern int ps3_ab_on(const char* what);
++    int ab = ps3_ab_on("vplmemo");   /* -1 unless PS3_AB_PERIOD and PS3_AB_WHAT name it */
++    s_w19.vplm = ab >= 0 ? (ab ? (s_w19.vplm_env ? s_w19.vplm_env : 1) : 0) : s_w19.vplm_env;
++    ab = ps3_ab_on("vcmin");
++    s_w19.vcmin = (u32)(ab >= 0 ? (ab ? (s_w19.vcmin_env ? s_w19.vcmin_env : 384) : 0) : s_w19.vcmin_env);
++    ab = ps3_ab_on("texsmall");
++    const int t = ab >= 0 ? (ab ? (s_w19.texs_env ? s_w19.texs_env : 1) : 0) : s_w19.texs_env;
++    s_w19.texs = t == 1 || t == 2 ? 16384u : (u32)t;
++    s_w19.texs_cmp = t == 2;
++    ab = ps3_ab_on("vcskip");
++    s_w19.vcskip = ab >= 0 ? ab : s_w19.vcskip_env;
++    g_w19_mode = (s_w19.vplm ? 1 : 0) | (s_w19.vcmin ? 2 : 0) | (s_w19.texs ? 4 : 0) | (s_w19.vcskip ? 8 : 0);
++}
++
++/* LD_VP_LAYOUT_MEMO: every draw worked the bound vertex program's input mask out again (its length scan and
++ * rsx_vp_analyze_inputs over every instruction: ~1.5 % of the walker at a race start), though a draw nearly
++ * always runs a program a draw before it ran. The mask is a function of the program's bytes from its start
++ * to its END instruction and of how far that start is from the end of program memory (the scan's limit), so
++ * an entry holding the same start and the same bytes up to and including its END instruction has the same
++ * length and the same mask; a program rewritten in place differs in those bytes and is worked out again.
++ * Four entries, replaced in turn. =2 works it out anyway and counts differences ([w19], must stay 0). */
++#define LD_VPLM_WAYS 4u
++static struct { u32 start, bytes, mask, used; u8 copy[RSX_DSP_VP_INSTR * 16]; } s_vplm[LD_VPLM_WAYS];
++static u32 s_vplm_next;
+ static int ld_current_vertex_layout(rsx_vertex_layout_plan* layout)
+ {
+     const u32 start = rsx_dsp_vp_start(&g.rsx);
+@@ -4612,6 +11740,19 @@
+         return 0;
+     }
+     const u8* vp_uc = (const u8*)(g.rsx.vp + start * 4);
++    int memo_mask = -1;
++    if (s_w19.vplm) {
++        g_w19[0]++;
++        for (u32 w = 0; w < LD_VPLM_WAYS; w++)
++            if (s_vplm[w].used && s_vplm[w].start == start && memcmp(s_vplm[w].copy, vp_uc, s_vplm[w].bytes) == 0) {
++                memo_mask = (int)s_vplm[w].mask;
++                break;
++            }
++        if (memo_mask >= 0) {
++            g_w19[1]++;
++            if (s_w19.vplm != 2) { ld_layout_plan_get((u32)memo_mask, layout); return 1; }
++        }
++    }
+     const u32 vp_instrs = rsx_vp_program_size_instrs(
+         vp_uc, (RSX_DSP_VP_INSTR - start) * 16);
+     rsx_vp_input_analysis analysis = {0xFFFFu, 0};
+@@ -4620,6 +11761,21 @@
+             vp_uc, vp_instrs * 16, &analysis) != (int)vp_instrs ||
+         !analysis.exact)
+         analysis.input_mask = 0xFFFFu;
++    if (s_w19.vplm && vp_instrs) {
++        if (memo_mask >= 0) {   /* =2: the memo's answer against the one just worked out */
++            if ((u32)memo_mask != analysis.input_mask) {
++                static int said;
++                g_w19[2]++;
++                if (said++ < 8) fprintf(stderr, "[w19] vertex program layout memo differs at start %u: memo %04X, worked out %04X\n",
++                                        start, (unsigned)memo_mask, (unsigned)analysis.input_mask);
++            }
++        } else {
++            const u32 w = s_vplm_next++ % LD_VPLM_WAYS;
++            s_vplm[w].start = start; s_vplm[w].bytes = vp_instrs * 16u; s_vplm[w].mask = analysis.input_mask;
++            memcpy(s_vplm[w].copy, vp_uc, (size_t)vp_instrs * 16u);
++            s_vplm[w].used = 1;
++        }
++    }
+     ld_layout_plan_get(analysis.input_mask, layout);
+     return vp_instrs != 0;
+ }
+@@ -4641,21 +11797,533 @@
  #define LD_PSO_BAIL(reason) \
      do { static int _said_ = 0; ld_pso_bail(&_said_, (reason)); } while (0)
  
@@ -69326,7 +69815,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!fp_size) {
          /* No END-bit instruction in 64 KB: the bytes at (location, offset) are
           * not a fragment program. Almost always the LOCATION is wrong, not the
-@@ -4708,15 +12148,102 @@
+@@ -4708,15 +12376,102 @@
      static int ctrl_auto = -1;
      if (ctrl_auto < 0) ctrl_auto = getenv("RSX_FP_CTRL_AUTO") ? 1 : 0;
      const u32 fp_ctrl = ctrl_auto ? RSX_FP_CTRL_AUTO : rsx_dsp_shader_control(&g.rsx);
@@ -69433,7 +69922,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (txl_mask && !(txl_mask & vtex_mask)) {
          g_ld_vtex_missing_for_txl++;
          static u32 warned = 0;
-@@ -4744,33 +12271,57 @@
+@@ -4744,33 +12499,57 @@
  
      render_state_t rs;
      decode_render_state(&rs);
@@ -69506,7 +69995,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* Texel-addressed (RSX_TEX_FMT_UNNORM) units need their coordinates divided
       * by the texture size in the shader -- D3D12 has no unnormalised addressing
       * mode. The divisor is baked into the HLSL, so the sizes are part of the
-@@ -4778,12 +12329,16 @@
+@@ -4778,12 +12557,16 @@
      u32 unnorm_mask = 0;
      u32 unnorm_dim[16][3] = {{0}};
      for (u32 uu = 0; uu < 16; uu++) {
@@ -69526,7 +70015,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          /* A depth texture bound to a zeta's snapshot reads that host
           * resource, which is as large as the largest pass that used the zeta
           * (bounded by the zeta), not as large as the texture. Texel
-@@ -4791,11 +12346,14 @@
+@@ -4791,11 +12574,14 @@
           * smaller than the zeta then reads its top-left corner, as it does in
           * VRAM, instead of a stretched copy of the whole depth buffer. */
          if ((ut.format & TEX_FMT_BASE_MASK & ~(u32)TEX_FMT_UNNORM) ==
@@ -69542,7 +70031,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  /* Only when the bind will take the snapshot (it has, or
                   * will copy, a depth-writing pass); a zeta that was only
                   * cleared is read from guest memory at texture size. */
-@@ -4809,6 +12367,68 @@
+@@ -4809,6 +12595,68 @@
              }
          }
      }
@@ -69611,7 +70100,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      key = fnv1a(&unnorm_mask, sizeof(unnorm_mask), key);
      if (unnorm_mask) key = fnv1a(unnorm_dim, sizeof(unnorm_dim), key);
      if (masked_layout) {
-@@ -4828,21 +12448,26 @@
+@@ -4828,21 +12676,26 @@
          key = ld_hash_structural_render_state(&rs, key);
      else
          key = fnv1a(&rs, sizeof(rs), key);
@@ -69640,7 +70129,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      g_ld_current_pso.vtex_mask = vtex_mask;
      g_ld_current_pso.txl_mask = txl_mask;
      g_ld_current_pso.input_mask =
-@@ -4856,21 +12481,36 @@
+@@ -4856,21 +12709,36 @@
  #if defined(YZ_PERF_PROFILE)
      g_ld_profile.total.pso_lookups++;
  #endif
@@ -69681,7 +70170,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
          g_ld_profile.total.pso_full++;
  #endif
-@@ -4895,11 +12535,23 @@
+@@ -4895,11 +12763,23 @@
      u32 decompiled_constant_count = 0;
      int fi;
      if (ld_fp_constants_buffered()) {
@@ -69707,7 +70196,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              fi = -1;
          if (fi > 0 && rs.alpha_test_enable &&
              rsx_fp_apply_alpha_test_buffered(
-@@ -4907,7 +12559,7 @@
+@@ -4907,7 +12787,7 @@
              fi = -1;
          if (fi > 0) {
              const int np = rsx_fp_apply_unnorm_scale(
@@ -69716,7 +70205,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              { static int n = 0;
                if (PS3_LOG_FIRST(n, 8))
                    fprintf(stderr, "[unnorm] mask=0x%X cube=0x%X dim0=%ux%u"
-@@ -4934,6 +12586,139 @@
+@@ -4934,6 +12814,139 @@
      g_ld_profile.total.decompile_qpc +=
          (u64)(ld_profile_qpc() - decompile_begin);
  #endif
@@ -69856,7 +70345,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* LD_FORCE_GREEN=1: make every fragment program return solid green.
       *
       * The same trick as LD_CLEAR_TEST, applied one stage later. Clears are
-@@ -4982,18 +12767,39 @@
+@@ -4982,18 +12995,39 @@
        if (hd == (const char*)-1) hd = getenv("LD_HLSL_DUMP");
        if (hd) {
          char fn[MAX_PATH]; FILE* f;
@@ -69898,7 +70387,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      return pso;
  }
  
-@@ -5010,11 +12816,13 @@
+@@ -5010,11 +13044,13 @@
       * constants so fp_alpha retains a valid 16-byte slot. */
      const u32 value_slots =
          g.fp_constants.count ? g.fp_constants.count : 1u;
@@ -69914,7 +70403,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          &offset, &allocation_bytes);
      if (plan < 0) {
  #if defined(YZ_PERF_PROFILE)
-@@ -5028,7 +12836,7 @@
+@@ -5028,7 +13064,7 @@
              return 0;
          g.ps_cb_used = 0;
          plan = rsx_fp_constant_ring_plan(
@@ -69923,7 +70412,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              &offset, &allocation_bytes);
          if (plan != 1) {
  #if defined(YZ_PERF_PROFILE)
-@@ -5050,7 +12858,33 @@
+@@ -5050,7 +13086,33 @@
      memcpy(
          destination + value_slots * 16u,
          &g.fp_alpha_ref, sizeof(g.fp_alpha_ref));
@@ -69957,7 +70446,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      g_ld_profile.total.ps_constant_allocations++;
      g_ld_profile.total.ps_constant_upload_bytes += data_bytes;
-@@ -5077,6 +12911,9 @@
+@@ -5077,6 +13139,9 @@
       * index order, which is what makes the offsets derivable at all (an
       * inline stream carries no per-array offset registers). */
      const u8* inl; u32 inl_bytes, inl_stride; u32 inl_off[16];
@@ -69967,7 +70456,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      batch_t arr[256]; u32 n_arr;
      batch_t idx[256]; u32 n_idx;
      u32     n_packets;
-@@ -5108,6 +12945,7 @@
+@@ -5108,6 +13173,7 @@
      dc.n_cuts = 0;
      dc.fetch_ok = 1;
      dc.inl = NULL; dc.inl_bytes = dc.inl_stride = 0;
@@ -69975,7 +70464,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  static void push_vert(const vtx_t* v)
  {
-@@ -5332,9 +13170,1233 @@
+@@ -5332,9 +13398,1298 @@
          }
  }
  
@@ -70487,6 +70976,15 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +    const u32 span = texture_source_span(t);
 +    const u8* src = span ? guest_ptr(t->location, t->offset, span) : NULL;
 +    if (!src) { entry->wgen = 0; return 0; }
++    /* perf19 walker LD_TEX_HASH_SMALL: a texture no larger than this is hashed as with LD_TEX_PAGES=0 -- the
++     * hash reads it in ~1-3 us, the write check is a GetWriteWatch call (4-5 us on an E-core beside busy game
++     * threads, more in a race) -- and its entry forgets its generation, so a write check after the switch goes
++     * off hashes it once more before it may skip. Its pages' written bits stay set for the next harvest that
++     * covers them, which only ever makes those pages newer, never an entry cleaner. */
++    if (s_w19.texs && span <= s_w19.texs) {
++        g_w19[5]++;
++        if (!s_w19.texs_cmp) { entry->wgen = 0; return 0; }
++    }
 +    const u8* lo = (const u8*)((uintptr_t)src & ~(uintptr_t)4095);
 +    const u8* hi = (const u8*)(((uintptr_t)src + span + 4095) & ~(uintptr_t)4095);
 +    g_tex_page_look++;
@@ -70496,6 +70994,20 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +    if (!since) return 0;
 +    for (const u8* pg = lo; pg < hi; pg += 4096)
 +        if (s_vc_page_gen[(u32)((pg - vm_base) >> 12)] > since) return 0;
++    if (s_w19.texs_cmp && span <= s_w19.texs) {
++        /* LD_TEX_HASH_SMALL=2: the write check says unwritten; does the content say the same? The texture is
++         * then hashed by the caller as well (the hash decides what is drawn, as it would with the switch on). */
++        int readable = 0;
++        const u64 h = texture_content_hash(t, &readable);
++        g_w19[7]++;
++        if (readable && h != entry->content_hash) {
++            static int said;
++            g_w19[6]++;
++            if (said++ < 8) fprintf(stderr, "[w19] texture %u:0x%08X %ux%u: write check said unwritten, content changed\n",
++                                    t->location, t->offset, t->width, t->height);
++        }
++        return 0;
++    }
 +    entry->last_hash_frame = g_ld_frames;
 +    g_tex_page_skip++;
 +    return 1;
@@ -70591,12 +71103,51 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +    return 1;
 +}
 +
++/* LD_VC_SKIPNEW (below): per hashed 1 MB of index-array address, the last 64 frames' new keys and keys seen
++ * again, and whether the place is passed over until the next decision. Walker thread only. */
++#define LD_VCSN 1024u
++typedef struct { u32 fresh, again, frame0, skip; } ld_vcsn;
++static ld_vcsn s_vcsn[LD_VCSN];
 +/* What to do with this draw: 0 the ordinary path, 1 ordinary path then record its pages,
 + * 2 ordinary conversion stored into the arena, 3 drawn from the arena. */
 +static int ld_vc_find(u32 prim, const rsx_vertex_layout_plan* layout, ld_vc_entry** out)
 +{
 +    *out = NULL;
 +    if (!ld_vc_enabled()) return 0;
++    /* perf19 walker LD_VC_MIN: a small draw leaves the vertex cache alone and is converted like a draw that
++     * cannot be cached. A lookup costs its key (~0.7 KB built and hashed) and, on a hit or a store, a
++     * GetWriteWatch call per span -- 4-5 us on an E-core with the game's threads busy beside it (perf19
++     * walker tests\gww_reset_bench.c), more in a race by the profile -- while converting a draw of a few
++     * hundred references costs ~10-25 ns a reference. The cache only ever hands out bytes equal to a fresh
++     * conversion (LD_VCACHE_VERIFY), so what is drawn is the same; entries already stored for such draws
++     * stay where they are and are checked as before when the switch goes off (PS3_AB_WHAT=vcmin). */
++    if (s_w19.vcmin && !(dc.n_idx && dc.n_arr) && (dc.n_idx || dc.n_arr)) {
++        const batch_t* bl = dc.n_idx ? dc.idx : dc.arr;
++        const u32 nb = dc.n_idx ? dc.n_idx : dc.n_arr;
++        u64 refs = 0;
++        for (u32 i = 0; i < nb; i++) refs += bl[i].count;
++        if (refs < s_w19.vcmin) { g_w19[3]++; g_w19[4] += refs; return 0; }
++    }
++    /* perf19 walker LD_VC_SKIPNEW: at a race start ~560 indexed draws a frame have a key that is new every
++     * frame (the SPU cull jobs write each car part's index list to a new place in their ring), and each built
++     * and hashed its ~0.7 KB key and probed two tables only to be told so. Per 1 MB of the index array's
++     * address (a hash of it, 1024 places): a place whose indexed draws over 64 frames brought 16 or more new
++     * keys and no key seen again is passed over for the next 64 frames, except in one frame of 8, whose
++     * lookups keep counting (a place that starts repeating keys is cached again within ~64-128 frames). Only
++     * whether the cache is asked changes: a draw passed over is converted as a draw with a new key is, so what
++     * is drawn is the same. PS3_AB_WHAT=vcskip. */
++    ld_vcsn* sn = NULL;
++    if (s_w19.vcskip && dc.n_idx && !dc.n_arr) {
++        rsx_dsp_index_array sia; rsx_dsp_get_index_array(&g.rsx, &sia);
++        const u32 gi = (((sia.offset >> 20) << 1) ^ (sia.location & 1u)) & (LD_VCSN - 1u);   /* << 10 was masked away */
++        sn = &s_vcsn[gi];
++        if (g_ld_frames - sn->frame0 >= 64u) {
++            sn->skip = sn->fresh >= 16u && !sn->again;
++            sn->fresh = sn->again = 0;
++            sn->frame0 = g_ld_frames;
++        }
++        if (sn->skip && ((g_ld_frames + gi) & 7u)) { g_w19[8]++; return 0; }
++    }
 +    ld_vc_key k;
 +    if (!ld_vc_key_build(&k, prim, layout)) { g_vc_stat[5]++; return 0; }
 +    const u64 h = ld_fast_hash(&k, (u32)sizeof k, 0x51ED270B27D4EB4Full) | 1u;
@@ -70609,6 +71160,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +        if (!oldest || e->last_frame < oldest->last_frame) oldest = e;
 +        if (e->h != h || memcmp(&e->k, &k, sizeof k) != 0) continue;
 +        e->last_frame = g_ld_frames;
++        if (sn) sn->again++;   /* LD_VC_SKIPNEW */
 +        if (e->state == 3) { g_vc_stat[4]++; return 0; }
 +        *out = e;
 +        if (!e->n_spans) return 1;
@@ -70649,8 +71201,10 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +          g_vr_probe[k.n_idx ? 0 : 1]++;
 +          if (tab[slot].h == h2 && g_ld_frames - tab[slot].frame <= 1u) { g_vr_probe[k.n_idx ? 2 : 3]++; }
 +          tab[slot].h = h2; tab[slot].frame = g_ld_frames; }
++        if (sn) sn->fresh++;   /* LD_VC_SKIPNEW */
 +        *seen = h; g_vc_stat[5]++; return 0;
 +    }
++    if (sn) sn->again++;   /* LD_VC_SKIPNEW: seen a second time */
 +    ld_vc_entry* e = empty ? empty : oldest;   /* crowded: replace the one unused the longest */
 +    if (!e) { g_vc_stat[5]++; return 0; }
 +    memset(e, 0, sizeof *e);
@@ -71209,7 +71763,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (u32 batch = 0; batch < dc.n_arr && dc.fetch_ok; batch++)
          for (u32 i = 0; i < dc.arr[batch].count && dc.fetch_ok; i++)
              push_compact_ref(dc.arr[batch].first + i, 0);
-@@ -5365,7 +14427,33 @@
+@@ -5365,7 +14720,33 @@
                  contiguous = guest_ptr(
                      index_array.location, (u32)start64, (u32)bytes64);
              }
@@ -71243,7 +71797,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  const u32 source_offset =
                      index_array.offset + (first + i) * element_size;
                  const u8* source = contiguous
-@@ -5397,30 +14485,75 @@
+@@ -5397,30 +14778,75 @@
  
      if (!dc.fetch_ok)
          return;
@@ -71327,7 +71881,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              return;
          }
          for (u32 i = 0; i < dc.n_refs; i++) {
-@@ -5462,6 +14595,32 @@
+@@ -5462,6 +14888,32 @@
      dc.n_verts = dc.n_refs;
  }
  
@@ -71360,7 +71914,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static const float* dc_vertex_attr(
      u32 vertex, u32 attr, float fallback[4])
  {
-@@ -5484,6 +14643,8 @@
+@@ -5484,6 +14936,8 @@
  static const float* dc_vertex_attr_canonical(
      u32 vertex, u32 attr, float fallback[4])
  {
@@ -71369,7 +71923,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!ld_vertex_compact_payload())
          return dc.verts[vertex].a[attr];
      const s8 slot = dc.layout.slot_by_attr[attr];
-@@ -6099,7 +15260,7 @@
+@@ -6099,7 +15553,7 @@
      bd.Format = DXGI_FORMAT_UNKNOWN;
      bd.SampleDesc.Count = 1;
      bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -71378,7 +71932,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd,
              D3D12_RESOURCE_STATE_COPY_DEST, NULL,
              &IID_ID3D12Resource, (void**)&g.movie_overlay_readback))) {
-@@ -6124,7 +15285,7 @@
+@@ -6124,7 +15578,7 @@
       * dedicated upload buffer lets host presentation append to the same
       * command list without a second fence/wait on every movie frame. */
      hp.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -71387,7 +71941,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd,
              D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
              &IID_ID3D12Resource, (void**)&g.movie_upload))) {
-@@ -6192,6 +15353,12 @@
+@@ -6192,6 +15646,12 @@
          return;
      }
      ID3D12Resource* rt = g.surfaces[target].tex;
@@ -71400,7 +71954,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      D3D12_RESOURCE_BARRIER b = {0};
      b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
      b.Transition.pResource = rt;
-@@ -6305,7 +15472,20 @@
+@@ -6305,7 +15765,20 @@
      ld_movie_reset_rings();
  }
  
@@ -71422,7 +71976,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static void sink_draw_arrays(void* u, const rsx_dispatch* r, u32 first, u32 count)
  {
      (void)u; (void)r; g_ld_stats.packets_seen++;
-@@ -6341,6 +15521,39 @@
+@@ -6341,6 +15814,39 @@
      if (dc.n_arr >= 256) { g_ld_stats.packets_queue_full++; return; }
      dc.arr[dc.n_arr].first = 0; dc.arr[dc.n_arr].count = bytes / stride;
      dc.n_arr++;
@@ -71462,7 +72016,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      g_ld_stats.packets_queued++;
  }
  
-@@ -6579,6 +15792,34 @@
+@@ -6579,6 +16085,34 @@
      if (rs.blend_enable)
          fprintf(file, "bf=%X/%X/%X/%X eq=%X/%X ", rs.sf_rgb, rs.df_rgb, rs.sf_a, rs.df_a,
                  rs.eq_rgb, rs.eq_a);
@@ -71497,7 +72051,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      fprintf(file, "at=%u/0x%X/0x%X ", rs.alpha_test_enable, rs.alpha_func, rs.alpha_ref_raw);
      fprintf(file, "sc=%08X/%08X ", rsx_dsp_reg(&g.rsx, M_SCISSOR_HORIZONTAL), rsx_dsp_reg(&g.rsx, M_SCISSOR_VERTICAL));
      if (rs.stencil_enable)
-@@ -7000,10 +16241,12 @@
+@@ -7000,10 +16534,12 @@
      }
  }
  
@@ -71514,7 +72068,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          : occurrence;
  }
  
-@@ -7063,9 +16306,414 @@
+@@ -7063,9 +16599,414 @@
      }
  }
  
@@ -71929,7 +72483,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (g_ld_movie_mode && !ld_movie_composite_ui_enabled()) return;
      if (!dc.n_packets) { g_ld_stats.groups_empty++; return; }
      g_ld_stats.groups_seen++;
-@@ -7094,6 +16742,7 @@
+@@ -7094,6 +17035,7 @@
              for (u32 i = 0; i < 16; i++)
                  g.rsx.constants[108 + i / 4][i % 4] =
                      g_ld_a010_camera_bits[i];
@@ -71937,7 +72491,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              static u64 repairs = 0;
              repairs++;
              if (repairs <= 16 || (repairs & (repairs - 1)) == 0) {
-@@ -7124,8 +16773,65 @@
+@@ -7124,8 +17066,65 @@
          g_ld_profile.total_used_attribute_max = used_layout.count;
      const LONGLONG fetch_pack_begin = ld_profile_qpc();
  #endif
@@ -72005,7 +72559,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      } else if (ld_vertex_hoist_fetch()) {
          rsx_vertex_layout_plan legacy_layout;
          ld_layout_plan_get(0xFFFFu, &legacy_layout);
-@@ -7139,41 +16845,74 @@
+@@ -7139,41 +17138,74 @@
      g_ld_profile.total.vertex_fetch_pack_qpc +=
          (u64)(ld_profile_qpc() - fetch_pack_begin);
  #endif
@@ -72092,7 +72646,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          /*
           * The replay-proven renderer recycles this upload ring mid-frame.
           * Live used to drop every remaining draw instead, which discarded
-@@ -7189,17 +16928,28 @@
+@@ -7189,17 +17221,28 @@
          g.srv_ring_used = 0;
          g.smp_ring_used = 0;
      }
@@ -72123,7 +72677,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!pso) {
  #if defined(YZ_PERF_PROFILE)
          ld_profile_note_rejected_pso();
-@@ -7209,8 +16959,9 @@
+@@ -7209,8 +17252,9 @@
          return;   /* no fallback in live path */
      }
      u32 vertex_cb_offset = 0;
@@ -72134,7 +72688,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (vertex_cb_plan == 0) {
  #if !defined(YZ_PERF_CLEAN)
          g_ld_vertex_constant_ring_recycles++;
-@@ -7226,7 +16977,7 @@
+@@ -7226,7 +17270,7 @@
              return;
          g.cb_used = 0;
          vertex_cb_plan = rsx_vertex_constant_ring_plan(
@@ -72143,7 +72697,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              &vertex_cb_offset);
      }
      if (vertex_cb_plan != 1) {
-@@ -7258,6 +17009,24 @@
+@@ -7258,6 +17302,24 @@
                rsx_dsp_texture st; rsx_dsp_get_texture(&g.rsx, u, &st);
                if (st.enabled && st.offset == (u32)skip) return;
            } }
@@ -72168,7 +72722,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* LD_TRACE_PSO=<hex key>: raw vertex attributes + unit-0 texels of the
       * first three draws with that CSV pso_key. */
      { static u64 tk = 1; static int tn;
-@@ -7350,12 +17119,16 @@
+@@ -7350,12 +17412,16 @@
          rsx_dsp_get_surface(&g.rsx, &msf);
          const u32 want = ld_rt_count(msf.color_target);
          for (u32 r = 1; r < want; r++) {
@@ -72187,7 +72741,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              mrt[n_mrt++] = s;
          }
      }
-@@ -7368,13 +17141,69 @@
+@@ -7368,13 +17434,69 @@
      rsx_dsp_viewport vp;
      rsx_dsp_get_surface(&g.rsx, &sf);
      rsx_dsp_get_viewport(&g.rsx, &vp);
@@ -72259,7 +72813,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (u32 u = 0; u < SRV_TABLE_SIZE; u++) slots[u] = SRV_WHITE;
      for (u32 u = 0; u < SMP_TABLE_SIZE; u++) smp_slots[u] = SMP_DEFAULT;
      /* A draw that samples its own zeta while not writing depth (deferred
-@@ -7423,7 +17252,11 @@
+@@ -7423,7 +17545,11 @@
                }
            }
        } }
@@ -72271,7 +72825,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
          /* LD_PS1_BUF0=1 -- DIAGNOSTIC, not a fix. Force a 24-bit PS1 VRAM
           * bind at buffer 1 (offset 0x4003C0) to sample buffer 0 (0x400000).
-@@ -7441,7 +17274,49 @@
+@@ -7441,7 +17567,49 @@
                t.offset = 0x400000u; }
          if (!t.enabled) continue;
          texture_mask |= 1u << u;
@@ -72321,7 +72875,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          /* Pick WHICH surface at this offset to sample.
           *
           * Matching on (location, offset) alone was fine when only one surface
-@@ -7463,7 +17338,8 @@
+@@ -7463,7 +17631,8 @@
           * depth read: try the zeta first. Before, the colour surface at the
           * same address was taken (zeros). */
          int zeta_pref = 0;
@@ -72331,7 +72885,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              for (u32 i = 0; i < g.n_zdepths; i++)
                  if (g.zdepths[i].location == t.location &&
                      g.zdepths[i].offset == t.offset &&
-@@ -7471,18 +17347,37 @@
+@@ -7471,18 +17640,37 @@
                      zeta_pref = 1;
                      break;
                  }
@@ -72373,7 +72927,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          /* LD_UVDBG=1: the texture coordinates of the draw that samples the PS1
           * framebuffer. Placed here rather than in fetch_batches because that
           * function is not on this draw's path -- probing it printed nothing at
-@@ -7559,7 +17454,68 @@
+@@ -7559,7 +17747,68 @@
                    }
                }
            } }
@@ -72443,7 +72997,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              static u32 n_dbg = 0;
              if (PS3_LOG_FIRST(n_dbg, 24)) {
                  fprintf(stderr, "[alias-miss] tex %u:0x%08X fmt=0x%02X %ux%u target=%u surf:",
-@@ -7572,8 +17528,10 @@
+@@ -7572,8 +17821,10 @@
          }
          if (sampled < 0 && !zeta_pref && g.surfaces[target].location == t.location &&
              g.surfaces[target].offset == t.offset) {
@@ -72456,7 +73010,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g_ld_bind_surf++;
          } else if (sampled >= 0) {
              /* LD_ALIAS_DBG also reports the HIT. A texture that aliases a render
-@@ -7595,6 +17553,10 @@
+@@ -7595,6 +17846,10 @@
                              g.surfaces[sampled].offset,
                              g.surfaces[sampled].w, g.surfaces[sampled].h);
              }
@@ -72467,7 +73021,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              {   /* a smaller texture reads the surface's top-left samples, texel for sample */
                  const int sw = surface_window((u32)sampled, &t, alias_dbg);
                  if (sw >= 0) { slots[u] = (u32)sw; g_ld_bind_surf++; continue; }
-@@ -7611,10 +17573,11 @@
+@@ -7611,10 +17866,11 @@
              /* Mirror the replay-proven depth-RT contract: address and format
               * must match, and the pass must have executed a depth-writing draw.
               * Clear-only zetas intentionally fall through to guest VRAM. */
@@ -72480,7 +73034,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                          (current_zslot != 1 + i || self_zeta_read)) {
                          if (zdepth_snapshot(1 + i))
                              sampled_depth = (int)i;
-@@ -7644,18 +17607,68 @@
+@@ -7644,18 +17900,68 @@
              if (sampled_depth >= 0) {
                  slots[u] = SRV_ZDEPTH_BASE + sampled_depth;
                  g_ld_zdepth_srv_binds++;
@@ -72552,7 +73106,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      const u32 vtex_mask = vertex_texture_mask();
      u32 vtex_slots[SRV_TABLE_SIZE];
      for (u32 u = 0; u < SRV_TABLE_SIZE; u++)
-@@ -7675,7 +17688,7 @@
+@@ -7675,7 +17981,7 @@
              g_ld_vtex_unsupported++;
      }
      const u32 required_srv_tables = 1u + (vtex_mask != 0);
@@ -72561,7 +73115,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          sampler_table_needs_flush(smp_slots)) {
          /* Every descriptor referenced by the old command list is consumed
           * before recycling its shader-visible heap entries. Texture upload
-@@ -7720,27 +17733,43 @@
+@@ -7720,27 +18026,43 @@
          }
      }
      {
@@ -72611,7 +73165,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      const float W = sf.clip_w ? (float)sf.clip_w : (float)g.width;
      const float H = sf.clip_h ? (float)sf.clip_h : (float)g.height;
-@@ -7757,32 +17786,138 @@
+@@ -7757,32 +18079,138 @@
          xf[5] = -((vp.translate[1] - Hv * 0.5f) / (Hv * 0.5f));
          xf[6] = vp.translate[2];
      }
@@ -72771,7 +73325,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* Guest scissor, intersected with the surface rect. The nv40 reset value
       * is a full-window 4096x4096; never-written regs read 0 here, so an
       * unwritten scissor means "no scissor". A WRITTEN zero width or height is
-@@ -7795,8 +17930,14 @@
+@@ -7795,8 +18223,14 @@
          const u32 sv = rsx_dsp_reg(&g.rsx, M_SCISSOR_VERTICAL);
          /* The scissor is in pixels too: scale it to the sample grid. */
          const LONG ax = (LONG)sf.aa_sx, ay = (LONG)sf.aa_sy;
@@ -72788,7 +73342,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          const int written = g.rsx.seen[M_SCISSOR_HORIZONTAL >> 2] != 0 ||
                              g.rsx.seen[M_SCISSOR_VERTICAL >> 2] != 0;
          if (written) {
-@@ -7808,19 +17949,67 @@
+@@ -7808,19 +18242,67 @@
              if (sc.bottom < sc.top)      sc.bottom = sc.top;
          }
      }
@@ -72864,7 +73418,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      {
          const u64 serial = ++g_ld_recent_draw_total;
          ld_recent_draw* draw =
-@@ -7850,28 +18039,64 @@
+@@ -7850,28 +18332,64 @@
          draw->clip_h = sf.clip_h;
          draw->srv_ring_used = g.srv_ring_used;
          draw->sampler_ring_used = g.smp_ring_used;
@@ -72937,7 +73491,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          z->draws++;
          if (depth_state.depth_test) z->depth_test_draws++;
          if (depth_state.depth_write) z->depth_write_draws++;
-@@ -7880,8 +18105,12 @@
+@@ -7880,8 +18398,12 @@
          /* A write-enable bit alone does not prove that this draw produced a
           * usable depth map.  With depth testing disabled RSX does not execute
           * the depth pass represented by this tracked zeta. */
@@ -72951,7 +73505,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      }
      g_ld_stats.groups_executed++;
  #if defined(YZ_PERF_PROFILE)
-@@ -7937,8 +18166,11 @@
+@@ -7937,8 +18459,11 @@
              fflush(stderr);
          }
      }
@@ -72963,7 +73517,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ld_profile_note_ring_highwater();
  }
  
-@@ -7947,15 +18179,93 @@
+@@ -7947,15 +18472,93 @@
  #if defined(YZ_PERF_PROFILE)
      const LONGLONG begin = ld_profile_qpc();
  #endif
@@ -73057,7 +73611,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (g_ld_movie_mode && !ld_movie_composite_ui_enabled()) return;
      g_ld_stats.clears++;
      const u32 target = current_surface();
-@@ -7990,7 +18300,19 @@
+@@ -7990,7 +18593,19 @@
          fflush(s_csv_file);
      }
      D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(LD_SWAP_BUFFERS + target);
@@ -73077,7 +73631,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          const u32 c = rsx_dsp_clear_color(&g.rsx);
          float col[4] = { ((c >> 16) & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f,
                           (c & 0xFF) / 255.0f, ((c >> 24) & 0xFF) / 255.0f };
-@@ -8005,14 +18327,30 @@
+@@ -8005,14 +18620,30 @@
          { static int ct = -1;
            if (ct < 0) ct = getenv("LD_CLEAR_TEST") ? 1 : 0;
            if (ct) { col[0] = 1.0f; col[1] = 0.0f; col[2] = 1.0f; col[3] = 1.0f; } }
@@ -73114,7 +73668,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsv_handle(zslot);
          D3D12_CLEAR_FLAGS clear_flags = (D3D12_CLEAR_FLAGS)0;
          if (mask & RSX_CLEAR_DEPTH)
-@@ -8024,30 +18362,92 @@
+@@ -8024,30 +18655,92 @@
           * field 1). Read as Z24S8, a Z16 surface's 0xFFFF -- its far plane --
           * would clear it to 255/16777215, nearly the near plane, and every
           * LESS or LEQUAL draw into it would then fail. The nv40 reset
@@ -73215,7 +73769,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          }
      }
  }
-@@ -8102,7 +18502,8 @@
+@@ -8102,7 +18795,8 @@
      xp[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
      xp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
      xp[4].Descriptor.ShaderRegister = 1;
@@ -73225,7 +73779,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      D3D12_STATIC_SAMPLER_DESC vsmp[RSX_DSP_NUM_VERTEX_TEXTURES] = {0};
      for (u32 i = 0; i < RSX_DSP_NUM_VERTEX_TEXTURES; i++) {
          vsmp[i].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
-@@ -8220,11 +18621,184 @@
+@@ -8220,11 +18914,184 @@
      return SUCCEEDED(hr) ? 0 : -1;
  }
  
@@ -73410,7 +73964,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ld_present_measure_init();
  #if defined(YZ_PERF_PROFILE)
      memset(&g_ld_profile, 0, sizeof(g_ld_profile));
-@@ -8237,6 +18811,60 @@
+@@ -8237,6 +19104,60 @@
  #endif
      g.width = width; g.height = height;
      g.guest_ptr = guest_fn; g.guest_user = guest_user;
@@ -73471,7 +74025,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      {
          const char* requested = getenv("RSX_FP_CONSTANT_MODE");
          char mode = 'B';
-@@ -8336,10 +18964,14 @@
+@@ -8336,10 +19257,14 @@
      g_ld_layout_cache_count = 0;
  
      ld_enable_debug_layer();
@@ -73488,7 +74042,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          factory->lpVtbl->Release(factory); return -1;
      }
  #if defined(YZ_PERF_PROFILE)
-@@ -8356,25 +18988,48 @@
+@@ -8356,25 +19281,48 @@
      g.dev->lpVtbl->CreateCommandQueue(g.dev, &qd, &IID_ID3D12CommandQueue, (void**)&g.queue);
      g.dev->lpVtbl->CreateCommandAllocator(g.dev, D3D12_COMMAND_LIST_TYPE_DIRECT,
                                            &IID_ID3D12CommandAllocator, (void**)&g.alloc);
@@ -73538,7 +74092,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      factory->lpVtbl->Release(factory);
  
      /* RTV heap: [0..1] backbuffers, [2..] surface cache */
-@@ -8385,8 +19040,14 @@
+@@ -8385,8 +19333,14 @@
      g.rtv_step = g.dev->lpVtbl->GetDescriptorHandleIncrementSize(g.dev, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
      for (u32 i = 0; i < LD_SWAP_BUFFERS; i++) {
          g.swap->lpVtbl->GetBuffer(g.swap, i, &IID_ID3D12Resource, (void**)&g.backbuf[i]);
@@ -73555,7 +74109,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      /* upload arena */
      D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-@@ -8395,28 +19056,28 @@
+@@ -8395,28 +19349,28 @@
      bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
      bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
      bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -73589,7 +74143,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          g.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd,
          D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
          &IID_ID3D12Resource, (void**)&g.ps_cb);
-@@ -8475,23 +19136,29 @@
+@@ -8475,23 +19429,29 @@
          drd.MipLevels = 1; drd.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT; drd.SampleDesc.Count = 1;
          drd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
          D3D12_CLEAR_VALUE dcv = {0}; dcv.Format = drd.Format; dcv.DepthStencil.Depth = 1.0f;
@@ -73622,7 +74176,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      /* dispatcher + sink */
      rsx_dispatch_sink sink = {0};
-@@ -8501,9 +19168,11 @@
+@@ -8501,9 +19461,11 @@
      sink.end = sink_end;
      sink.draw_arrays = sink_draw_arrays;
      sink.inline_array = sink_inline_array;
@@ -73634,7 +74188,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      g.ready = 1;
      g.enabled = 1;
-@@ -8615,6 +19284,32 @@
+@@ -8615,6 +19577,32 @@
      rsx_dispatch_method(&g.rsx, method, arg);
  }
  
@@ -73667,7 +74221,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  void rsx_live_draw_set_movie_mode(int on)
  {
      static unsigned long long suppressed_at_start = 0;
-@@ -8739,6 +19434,14 @@
+@@ -8739,6 +19727,14 @@
   * journal-consumer limp state renders ~0 draws/frame while flips tick). */
  u32 rsx_live_draw_get_last_draws(void) { return g_ld_last_frame_draws; }
  
@@ -73682,7 +74236,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  double rsx_live_draw_get_present_fps(void)
  {
      const u64 total = g_ld_present_total;
-@@ -8811,6 +19514,8 @@
+@@ -8811,6 +19807,8 @@
      }
      if (w > g.width)  w = g.width;
      if (h > g.height) h = g.height;
@@ -73691,7 +74245,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      const u32 pitch = (w * 4 + 255) & ~255u;          /* D3D12 copy pitch align */
      if ((UINT64)pitch * h > UPLOAD_SIZE) {
          if (serialized) {
-@@ -8853,6 +19558,7 @@
+@@ -8853,6 +19851,7 @@
          }
      }
  
@@ -73699,7 +74253,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      const u32 bbi = g.swap->lpVtbl->GetCurrentBackBufferIndex(g.swap);
      ID3D12Resource* bb = g.backbuf[bbi];
  
-@@ -8883,6 +19589,7 @@
+@@ -8883,6 +19882,7 @@
      ld_flush(LD_FLUSH_MOVIE_PRESENT);
      {
          const HRESULT present_hr = g.swap->lpVtbl->Present(g.swap, 1, 0);
@@ -73707,7 +74261,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          if (SUCCEEDED(present_hr))
              ld_present_measure_record(g_ld_frames);
          else {
-@@ -8929,12 +19636,165 @@
+@@ -8929,12 +19929,165 @@
   * through here while recording). */
  static FILE* g_ld_record_to;
  
@@ -73875,7 +74429,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!width || !height) return UINT64_MAX;
      const int fp16 = surface->fmt == DXGI_FORMAT_R16G16B16A16_FLOAT;
      const u32 texel = fp16 ? 8u : 4u;
-@@ -8948,7 +19808,7 @@
+@@ -8948,7 +20101,7 @@
      bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
      bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
      ID3D12Resource* rb = NULL;
@@ -73884,7 +74438,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&rb)))
          return UINT64_MAX;
  
-@@ -8968,7 +19828,9 @@
+@@ -8968,7 +20121,9 @@
      dst.PlacedFootprint.Footprint.Height = height;
      dst.PlacedFootprint.Footprint.Depth = 1;
      dst.PlacedFootprint.Footprint.RowPitch = pitch;
@@ -73895,7 +74449,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
      b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-@@ -9024,6 +19886,2540 @@
+@@ -9024,6 +20179,2540 @@
      rb->lpVtbl->Release(rb);
      return nonblack;
  }
@@ -76436,7 +76990,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
  #if !defined(YZ_PERF_CLEAN)
  static void ld_parity_capture_surface(
-@@ -9199,9 +22595,434 @@
+@@ -9199,9 +22888,434 @@
      fflush(stderr);
  }
  
@@ -76872,7 +77426,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      /* LD_SURF_DUMP=<dir>: dump EVERY live surface once, with its non-black
       * count, at LD_SURF_DUMP_FRAME (default 1200).
-@@ -9243,6 +23064,71 @@
+@@ -9243,6 +23357,71 @@
                        g.surfaces[i].last_clear_generation);
            }
        } }
@@ -76944,7 +77498,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* LD_FRAME_DUMP=<dir> [+ LD_FRAME_DUMP_EVERY=<n>, default 300]: write the
       * PRESENTED surface to a .ppm every n flips. The engine could already dump
       * a surface, but only at shutdown or behind the parity harness -- neither
-@@ -9262,20 +23148,38 @@
+@@ -9262,20 +23441,38 @@
       * late scene, e.g. frames for a GIF, without thousands of early files). */
      static long dump_from = -1;
      if (dump_from < 0) { const char* e = getenv("LD_FRAME_DUMP_FROM"); dump_from = e ? atol(e) : 0; }
@@ -76988,7 +77542,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          }
      }
      if (target == LD_INVALID_SURFACE && buffer_id < 8 &&
-@@ -9296,10 +23200,29 @@
+@@ -9296,10 +23493,29 @@
          return;
      }
      g_ld_last_present_target = target;
@@ -77018,7 +77572,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          fprintf(stderr, "[frame-dump] %s %ux%u nonblack=%llu\n", path,
                  g.surfaces[target].w, g.surfaces[target].h,
                  (unsigned long long)(nb == UINT64_MAX ? 0 : nb));
-@@ -9334,6 +23257,10 @@
+@@ -9334,6 +23550,10 @@
        } }
      const u32 current = current_surface();
      surface_t* presented_surface = &g.surfaces[target];
@@ -77029,7 +77583,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* LD_PRESENT_DBG=1: is this surface actually finished? A surface whose last
       * clear is NEWER than its last draw has been wiped and not redrawn -- that
       * presents as a black frame. Counting them separates "we present the wrong
-@@ -9399,10 +23326,158 @@
+@@ -9399,10 +23619,158 @@
            ld_trace_target("present", target, buffer_id);
            last_present_target = target;
        } }
@@ -77188,7 +77742,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      D3D12_RESOURCE_BARRIER bar[2] = {0};
      bar[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
      bar[0].Transition.pResource = srcimg;
-@@ -9416,17 +23491,47 @@
+@@ -9416,17 +23784,49 @@
      bar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
      g.list->lpVtbl->ResourceBarrier(g.list, 2, bar);
  
@@ -77234,13 +77788,15 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +        if (!fg_real) rsx_fg_wait_end("renderer: Present (frame generation off)", &pw);
 +        if (!fg_real) LeaveCriticalSection(&s_ld_swap_lock);
 +        ld_dc_refresh();   /* [draw-calls] the switches, once a present (PS3_AB_WHAT=drawcpu alternates them) */
++        ld_w19_refresh();  /* perf19 walker: LD_VP_LAYOUT_MEMO, LD_VC_MIN, LD_TEX_HASH_SMALL, LD_VC_SKIPNEW (A/B keys
++                            * vplmemo, vcmin, texsmall, vcskip) */
 +        lps_note(lps_t0, lps_t1, lps_t2, lps_now());
 +        ld_hitch_note(lps_now());
 +        ld_prep_tick();   /* [prep] a few listed shaders translated and sent to be compiled */
          if (SUCCEEDED(present_hr))
              ld_present_measure_record(g_ld_frames + 1u);
          else {
-@@ -9475,6 +23580,7 @@
+@@ -9475,6 +23875,7 @@
        g_ld_last_frame_draws = (u32)(g_ld_stats.packets_seen - packets_at_last_frame);
        packets_at_last_frame = g_ld_stats.packets_seen; }
      g_ld_frames++;
@@ -77248,7 +77804,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      ld_profile_present(g_ld_frames);
  #endif
-@@ -10153,6 +24259,30 @@
+@@ -10153,6 +24554,30 @@
                    } }
                  (void)hi; (void)rbase;
              } }
@@ -77279,7 +77835,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
            fprintf(stderr, "[fps] %.1f (frames %u..%u over %.1fs)\n",
                    (g_ld_frames - fps_f0) * 1000.0 / (double)(now - fps_t0),
                    fps_f0, g_ld_frames, (now - fps_t0) / 1000.0);
-@@ -10275,9 +24405,11 @@
+@@ -10275,9 +24700,11 @@
      }
  #endif
  
@@ -77294,7 +77850,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if !defined(YZ_PERF_CLEAN)
      g_ld_frame_vertex_constant_ring_recycles = 0;
  #endif
-@@ -10297,6 +24429,7 @@
+@@ -10297,6 +24724,7 @@
      /* let the GPU drain, then release. (Best-effort; process teardown also
       * reclaims.) */
      ld_flush(LD_FLUSH_SHUTDOWN);
@@ -77302,7 +77858,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      fprintf(stderr,
              "[rsx-perf-summary] frames=%u "
-@@ -10498,7 +24631,10 @@
+@@ -10498,7 +24926,10 @@
                  (unsigned long long)g_ld_shader_disk_writes[1],
                  (unsigned long long)g_ld_shader_disk_rejects);
      }
@@ -77314,7 +77870,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      shader_blob_cache_release(&g.vs_blobs);
      shader_blob_cache_release(&g.ps_blobs);
      for (u32 i = 0; i < g.n_textures; i++) if (g.textures[i].tex) g.textures[i].tex->lpVtbl->Release(g.textures[i].tex);
-@@ -10516,10 +24652,24 @@
+@@ -10516,10 +24947,24 @@
      if (g.movie_overlay_rgba) free(g.movie_overlay_rgba);
      if (g.movie_overlay_mask) free(g.movie_overlay_mask);
      if (g.white_tex) g.white_tex->lpVtbl->Release(g.white_tex);
@@ -77339,7 +77895,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (u32 i = 0; i < 4; i++)
          if (g.downsample_pso[i]) g.downsample_pso[i]->lpVtbl->Release(g.downsample_pso[i]);
      if (g.downsample_rootsig)
-@@ -10527,6 +24677,13 @@
+@@ -10527,6 +24972,13 @@
      if (g.depth_snapshot_rootsig)
          g.depth_snapshot_rootsig->lpVtbl->Release(
              g.depth_snapshot_rootsig);
@@ -77353,7 +77909,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (g.rootsig_x) g.rootsig_x->lpVtbl->Release(g.rootsig_x);
      if (g.swap) g.swap->lpVtbl->Release(g.swap);
      if (g_ld_info_queue) {
-@@ -10541,6 +24698,7 @@
+@@ -10541,6 +24993,7 @@
  #endif
      if (g.dev) g.dev->lpVtbl->Release(g.dev);
      memset(&g, 0, sizeof(g));
@@ -77361,7 +77917,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (dc.verts) { free(dc.verts); dc.verts = NULL; dc.cap_verts = 0; }
      if (dc.refs) { free(dc.refs); dc.refs = NULL; dc.cap_refs = 0; }
      if (dc.compact_verts) {
-@@ -10552,3 +24710,38 @@
+@@ -10552,3 +25005,38 @@
  }
  
  #endif /* _WIN32 */
@@ -78345,7 +78901,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
  }
  
  /* A resync jumps `get` straight to `put`, which is what keeps the FIFO alive
-@@ -1783,8 +2449,99 @@
+@@ -1783,8 +2449,132 @@
   * starved guest still paid the full tick. Waiting here instead costs nothing
   * when no one kicks (the timeout is the old sleep) and drains immediately when
   * someone does. */
@@ -78365,6 +78921,39 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
 +    static int forced = -2;
 +    if (forced == -2) { const char* e = getenv("GCM_WALK_SLEEP"); forced = e ? (atoi(e) != 0) : -1; }
 +    return forced >= 0 ? forced : ps3_host_spin_sleep();
++}
++/* perf19: how long the walker watches a stopped word before it sleeps (only when it sleeps at all, above).
++ * GCM_WALK_SPIN_US=<us> (0-2000, default 20 as before) for every stop; GCM_WALK_DRY_SPIN_US=<us> overrides
++ * it for get==put stops (the walker waiting for the main thread to move `put`). The two kinds wake
++ * differently: an SPU put into the parked word sets the kick event (gcm_note_spu_put), so a parked walker
++ * that sleeps at once is woken within a thread switch, while nothing signals a `put` written by lifted PPU
++ * code: only the sleep's timer finds it, and a Windows high-resolution timer asked for 100 us sleeps about
++ * half a millisecond. So 0 spends least on 4 cores, and a longer get==put spin may answer the main thread
++ * sooner at the cost of a core. [drain] (GCM_DRAIN_STAT=1) counts both kinds of stop. Unset: as before.
++ * PS3_AB_WHAT=wspin alternates the default (20 us) and these values (0 for any that is unset). */
++extern int ps3_ab_on(const char* what);   /* PS3_AB_PERIOD tests (sys_ppu_thread.c) */
++static LONGLONG gcm_walk_spin_ticks(int dry, LONGLONG freq)
++{
++    static int us = -2, dry_us = -2, set = 0;   /* set: either variable was given */
++    if (us == -2) {
++        const char* e = getenv("GCM_WALK_SPIN_US");
++        const char* d = getenv("GCM_WALK_DRY_SPIN_US");
++        int a = e && *e ? atoi(e) : 20, b = d && *d ? atoi(d) : -1;
++        if (a < 0) a = 0;
++        if (a > 2000) a = 2000;
++        if (b > 2000) b = 2000;
++        set = (e && *e) || b >= 0;
++        if (set)
++            fprintf(stderr, "[gcm] the walker watches a stopped word %d us (get==put stops %d us) before it sleeps "
++                            "(GCM_WALK_SPIN_US, GCM_WALK_DRY_SPIN_US)\n", a, b >= 0 ? b : a);
++        dry_us = b;
++        us = a;
++    }
++    int v = dry && dry_us >= 0 ? dry_us : us;
++    { const int ab = ps3_ab_on("wspin");   /* -1 unless PS3_AB_PERIOD and PS3_AB_WHAT name it */
++      if (ab == 0) v = 20;                 /* the "off" half: as before */
++      else if (ab == 1 && !set) v = 0; }   /* the "on" half with neither variable given: no spin */
++    return v == 20 ? freq / 50000 : freq * v / 1000000;   /* 20 us: the same arithmetic as before */
 +}
  void cellGcm_fifo_kick_wait(unsigned ms)
  {
@@ -78398,7 +78987,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
 +           * spins 20 us, then sleeps: an SPU put into the parked word sets the kick event
 +           * (gcm_note_spu_put), and a 100 us timer catches every other writer. */
 +          const int sleepy = gcm_walk_sleepy();
-+          const LONGLONG spin = f.QuadPart / 50000;   /* 20 us */
++          const LONGLONG spin = gcm_walk_spin_ticks(ea == GCM_CONTROL_GUEST_ADDR + 0, f.QuadPart);   /* 20 us unless GCM_WALK_SPIN_US */
 +          int sleeping = 0;
 +#ifndef _WIN32
 +          /* POSIX, when the sleep above is off (GCM_WALK_SLEEP=0, PS3_SPIN_SLEEP=0, or the "off"
@@ -78445,7 +79034,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
      static int on = -1;
      if (on < 0) { const char* e = getenv("GCM_FIFO_KICK"); on = (e && *e == '0') ? 0 : 1; }
      HANDLE ev = on ? (HANDLE)cellGcm_fifo_kick_event() : NULL;
-@@ -1946,13 +2703,41 @@
+@@ -1946,13 +2736,41 @@
  /* Host thread that last walked the FIFO, for PS3_SAMPLE_DRAIN. */
  volatile unsigned long g_gcm_drain_tid;
  
@@ -78488,7 +79077,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
      ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
      if (ft_t0) {
          const uint64_t t1 = ps3_ft_now();
-@@ -1988,14 +2773,40 @@
+@@ -1988,14 +2806,40 @@
   * drain: the walker hands every data word through these checks, a million a
   * second in God of War HD gameplay, and it used to test each switch on its
   * own for every word. */
@@ -78531,7 +79120,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
  }
  
  /* One data word for the 3D engine (subchannel 0, or 1 unless GCM_SUBCH1_2D),
-@@ -2074,14 +2885,27 @@
+@@ -2074,14 +2918,27 @@
      if (!s_gcm_context_ea && !s_gcm_syscall_mode) return;
      if (!s_inited) { rsx_state_init(&s_state); s_inited = 1; }
      const int wdiag = gcm_word_diag();
@@ -78562,7 +79151,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
  
  
      /* Walk the FIFO exactly like the RSX: chase the guest-written `put` (an IO
-@@ -2091,6 +2915,7 @@
+@@ -2091,6 +2948,7 @@
       * one flat ring (cellmark), but PSL1GHT/Tiny3D immediately JUMPs into its
       * own command ring, so everything after the jump (including the reference
       * writes its waits spin on) silently never executed. */
@@ -78570,7 +79159,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
      u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
      /* The words behind `put` were stored by another thread (the title, or the
       * recycle below) before it stored `put`. On x86 the hardware keeps loads
-@@ -2257,7 +3082,7 @@
+@@ -2257,7 +3115,7 @@
           * skip is a faster decode, not a bigger tick, and VF5 depends on the
           * walker yielding at the cap (it lost 7 milestones when a whole run
           * cost one word). */
@@ -78579,7 +79168,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
              const u32 page_end = (s_fifo_getoff | 0xFFFFFu) + 1u;
              const u32 lim = (put > s_fifo_getoff && put < page_end) ? put : page_end;
              u32 off = s_fifo_getoff + 4u, nea = ea + 4u;
-@@ -2302,12 +3127,14 @@
+@@ -2302,12 +3160,14 @@
                            flips, 10); }
              if (PS3_FT_ON()) { const uint64_t t = ps3_ft_now();
                                 ps3_ft_span(PS3_FT_FLIP_FIFO, 0, w & 7u, 0, t, t); }
@@ -78595,7 +79184,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
                  /* Not past `queued`: a resync may already have written off
                   * this flip. */
                  if (s_fifo_flips_reached != s_fifo_flips_queued) s_fifo_flips_reached++;
-@@ -2384,6 +3211,10 @@
+@@ -2384,6 +3244,10 @@
                    }
                    why = "parked";
                    s_park_pass = 1;
@@ -78606,7 +79195,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
                    break;
                }
                if (tgt < s_fifo_getoff) s_fifo_back_jumps++;
-@@ -2519,21 +3350,34 @@
+@@ -2519,21 +3383,34 @@
               * which can match, are skipped. Most of a frame's words come this
               * way (God of War HD: about five million vertex-program microcode and
               * constant words a second). */
@@ -78648,7 +79237,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
              for (u32 i = 0; i < count; i++) {
                  u32 dea = gcm_io2ea(s_fifo_getoff + 4 + i * 4);
                  if (!dea) break;
-@@ -2680,7 +3524,11 @@
+@@ -2680,7 +3557,11 @@
                  if (mfull == 0xEB00u || mfull == 0xEB04u) {
                      cellGcmQueueUserCommand(vm_read32(dea));
                  } else if (mfull == 0xE920u || mfull == 0xE924u) {
@@ -78660,7 +79249,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
                  } else if (subch == 0 || (subch == 1 && !s1_2d)) {
                      gcm_3d_method(&s_state, m, vm_read32(dea), legacy_state_live);
                  } else
-@@ -2757,6 +3605,10 @@
+@@ -2757,6 +3638,10 @@
       * ring start, and the resync dropped them: inFAMOUS 2 stopped presenting
       * for good that way in about one New Marais run in five ("stuck-get" at a
       * self-jump with no "jump-park" before it). */
@@ -78671,7 +79260,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
      { static u32 last = 0xFFFFFFFFu; static int stuck = 0;
        if (s_sema_blocked_pass || s_park_pass) {
            stuck = 0; last = s_fifo_getoff; s_sema_blocked_pass = 0; s_park_pass = 0; }
-@@ -3102,10 +3954,12 @@
+@@ -3102,10 +3987,12 @@
      /* in_fifo: the flip sits in the command stream as a GCM_FLIP_MARKER, and
       * the drain does this half when it reaches it (see the 0xFEAD case). */
      if (!in_fifo) {
@@ -78685,7 +79274,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
      }
      /* Flip requested but not yet shown: a subsequent cellGcmSetWaitFlip blocks
       * until the present thread's cellGcmTickFlip marks it done (vsync). */
-@@ -3214,9 +4068,9 @@
+@@ -3214,9 +4101,9 @@
      if (!s_display_buffer_set[bufferId])
          return CELL_GCM_ERROR_INVALID_VALUE;
  
@@ -78698,7 +79287,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
      s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
      s_flip_request_count++;
      s_last_flip_time = get_timestamp_ns();
-@@ -3422,6 +4276,7 @@
+@@ -3422,6 +4309,7 @@
          if (m) {
              m->ea = ea_page; m->io = io; m->size = 0x100000u; m->active = 1;
              s_io_mapping_count++;
@@ -78706,7 +79295,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
          } else {
              printf("[cellGcmSys] WARNING: auto-map has no free IO mapping slot; "
                     "the FIFO will not be able to walk io 0x%08X\n", io);
-@@ -3524,6 +4379,7 @@
+@@ -3524,6 +4412,7 @@
      mapping->size   = size;
      mapping->active = 1;
      s_io_mapping_count++;
@@ -78714,7 +79303,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
  
      populate_offset_table(ea, io_offset, size);
  
-@@ -3563,6 +4419,7 @@
+@@ -3563,6 +4452,7 @@
      mapping->size   = size;
      mapping->active = 1;
      s_io_mapping_count++;
@@ -78722,7 +79311,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
  
      populate_offset_table(ea, io, size);
  
-@@ -3612,6 +4469,7 @@
+@@ -3612,6 +4502,7 @@
      clear_offset_table(mapping->ea, mapping->io, mapping->size);
      mapping->active = 0;
      s_io_mapping_count--;
@@ -78730,7 +79319,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
  
      return CELL_OK;
  }
-@@ -3628,6 +4486,7 @@
+@@ -3628,6 +4519,7 @@
      clear_offset_table(mapping->ea, mapping->io, mapping->size);
      mapping->active = 0;
      s_io_mapping_count--;
@@ -78738,7 +79327,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
  
      return CELL_OK;
  }
-@@ -4064,6 +4923,7 @@
+@@ -4064,6 +4956,7 @@
      memset(&s_control, 0, sizeof(s_control));
      memset(s_io_mappings, 0, sizeof(s_io_mappings));
      __atomic_store_n(&s_io_mapping_hw, 0, __ATOMIC_RELAXED);
@@ -78746,7 +79335,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
      memset(s_tiles, 0, sizeof(s_tiles));
      memset(s_zcull, 0, sizeof(s_zcull));
      memset(s_report_data, 0, sizeof(s_report_data));
-@@ -4231,7 +5091,8 @@
+@@ -4231,7 +5124,8 @@
  /* Immediate flip — perform flip right now */
  s32 cellGcmSetFlipImmediate(u32 bufferId)
  {
@@ -78756,7 +79345,7 @@ diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
      return cellGcmSetFlipCommand(bufferId);
  }
  
-@@ -4416,6 +5277,7 @@
+@@ -4416,6 +5310,7 @@
      if (m) {
          m->ea = ea; m->io = io; m->size = size; m->active = 1;
          s_io_mapping_count++;
@@ -80420,11 +81009,12 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
  #include "spu_coherency.h"
  #include "spu_coh_bitmap.h"
  
-@@ -35,22 +36,339 @@
+@@ -35,22 +36,410 @@
  #if defined(_MSC_VER)
  #include <intrin.h>
  #include <windows.h>   /* SwitchToThread */
 -static volatile long g_lockline = 0;
++#pragma comment(lib, "synchronization.lib")   /* WaitOnAddress / WakeByAddressSingle (SPU_LOCKLINE_PARK) */
 +/* One lock per group of lines (SPU_LOCKLINE_STRIPES, default 1).
 + *
 + * Every lock-line transaction used to take one process-wide lock: in a GT5
@@ -80461,6 +81051,22 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
 +static unsigned long s_ll_flips;
 +static inline unsigned ll_stripe(uint32_t ea) { return (uint32_t)((ea >> 7) * 0x9E3779B1u) >> LL_STRIPE_SHIFT; }
 +
++/* SPU_LOCKLINE_PARK=<n> (off by default; perf19): a waiter that has spun for n microseconds (1 = 10 us,
++ * 2..1000 = that many) parks on the lock word with WaitOnAddress instead of going on spinning, and the
++ * thread that releases a lock somebody parked on wakes one of them (WakeByAddressSingle). With more
++ * runnable threads than cores (7 SPU workers, the PPU threads, the walker and the recorder on 4 cores) a
++ * lock holder that Windows takes off its core keeps every waiter spinning -- 4096 pauses, then
++ * SwitchToThread six times (which only hands the core to a thread queued on the same processor), then
++ * Sleep(1) -- on the cores the holder needs to run again. Parked, a waiter gives its core back at once.
++ * The lock word is then 0 free, 1 held, 2 held and somebody may be parked (the classic three-state
++ * futex mutex): with the switch on, the fast path takes a free lock with a compare-and-swap 0 -> 1, not
++ * an exchange, so it can never turn a 2 back into a 1 and lose the waiters' mark. Read once, with the
++ * stripe mode (ll_mode_init runs before any lock is taken). Off: the exchange and spin as before, and a
++ * release never sees 2. [lockline] (SPU_LOCKLINE_STAT=<s>) says how many waits parked. */
++static int s_ll_park = -1;                        /* microseconds of spinning before a waiter parks; 0 = off */
++static LONGLONG s_ll_park_ticks;                  /* the same in performance-counter ticks */
++static volatile LONG64 s_ll_parks;                /* waits that parked (SPU_LOCKLINE_STAT) */
++
 +static __declspec(noinline) long ll_mode_init(void)
 +{
 +    const char* e = getenv("SPU_LOCKLINE_STRIPES");
@@ -80468,10 +81074,26 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
 +    const char* why = e ? "SPU_LOCKLINE_STRIPES" : NULL;
 +    if (getenv("SPU_COH_CLEAR_MARKS")) { m = 0; s_ll_allow = 0; why = "SPU_COH_CLEAR_MARKS"; }
 +    if (e && e[0] == '0') s_ll_allow = 0;
++    /* SPU_LOCKLINE_PARK: written before the mode is published (the exchange below is a full barrier), so
++     * every thread that sees a mode sees the park setting too; a thread that runs this at the same time
++     * computes the same values from the same environment. */
++    { const char* p = getenv("SPU_LOCKLINE_PARK");
++      int us = p && *p ? atoi(p) : 0;
++      if (us == 1) us = 10;
++      if (us < 0) us = 0;
++      if (us > 1000) us = 1000;
++      if (us) {
++          LARGE_INTEGER f; QueryPerformanceFrequency(&f);
++          LONGLONG t = f.QuadPart * us / 1000000;
++          s_ll_park_ticks = t > 0 ? t : 1;
++      }
++      __atomic_store_n(&s_ll_park, us, __ATOMIC_RELEASE); }
 +    long expect = -1;
 +    if (_InterlockedCompareExchange(&s_ll_mode, m, expect) == expect) {
 +        fprintf(stderr, "[spu] lock-line lock: %s%s%s%s\n", m ? "one per group of lines" : "one for all lines",
 +                why ? " (" : "", why ? why : "", why ? ")" : "");
++        if (s_ll_park > 0)
++            fprintf(stderr, "[spu] lock-line lock: a waiter parks after %d us of spinning (SPU_LOCKLINE_PARK)\n", s_ll_park);
 +        fflush(stderr);
 +    }
 +    return __atomic_load_n(&s_ll_mode, __ATOMIC_ACQUIRE);
@@ -80517,8 +81139,38 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
 +    }
 +    return 1;
 +}
-+static inline int ll_take(volatile long* l) { return _InterlockedExchange(l, 1) ? ll_spin(l) : 0; }
-+static inline void ll_give(volatile long* l) { _InterlockedExchange(l, 0); }
++/* SPU_LOCKLINE_PARK: spin as above (test, then compare-and-swap 0 -> 1) for s_ll_park_ticks, then park.
++ * A parker marks the word 2 with an exchange; the exchange that returns 0 is its acquisition (the word
++ * stays 2, so its own release may make one wake call nobody needed). It sleeps only while the word still
++ * reads 2 (WaitOnAddress compares before it sleeps; a WakeByAddressSingle made after the store that changed
++ * the word wakes a thread that went to sleep on the old value: the documented WaitOnAddress contract), and
++ * the releaser that swaps a 2 for 0 always wakes one. A woken parker that finds the lock taken again marks
++ * it 2 before it sleeps, so that holder's release wakes the next one. The 2 ms timeout is a backstop only:
++ * a parker that wakes re-runs the exchange either way. Returns 1 (it had to wait). */
++static __declspec(noinline) int ll_spin_park(volatile long* l)
++{
++    LARGE_INTEGER t0, t; QueryPerformanceCounter(&t0);
++    for (unsigned spins = 0;;) {
++        _mm_pause();
++        if (*l == 0 && _InterlockedCompareExchange(l, 1, 0) == 0) return 1;
++        if ((++spins & 63u) == 0) {
++            QueryPerformanceCounter(&t);
++            if (t.QuadPart - t0.QuadPart >= s_ll_park_ticks) break;
++        }
++    }
++    __atomic_fetch_add(&s_ll_parks, 1, __ATOMIC_RELAXED);
++    long two = 2;
++    while (_InterlockedExchange(l, 2) != 0)
++        WaitOnAddress((volatile VOID*)l, &two, sizeof two, 2);
++    return 1;
++}
++static inline int ll_take(volatile long* l)
++{
++    if (__builtin_expect(s_ll_park > 0, 0)) return _InterlockedCompareExchange(l, 1, 0) ? ll_spin_park(l) : 0;
++    return _InterlockedExchange(l, 1) ? ll_spin(l) : 0;
++}
++/* 2: somebody may be parked on it (SPU_LOCKLINE_PARK; never with the switch off). */
++static inline void ll_give(volatile long* l) { if (_InterlockedExchange(l, 0) == 2) WakeByAddressSingle((PVOID)l); }
 +
 +/* The stripes of every line in [ea, ea + size), as a bit mask. */
 +static inline uint32_t ll_span_mask(uint32_t ea, uint32_t size)
@@ -80672,7 +81324,15 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
 +            p += snprintf(buf + p, sizeof buf - p, " %08X:%llu/%llu", cur.line[best].line, cur.line[best].acq, cur.line[best].cont);
 +            cur.line[best].acq = 0;
 +        }
-+        fprintf(stderr, "%s\n", buf); fflush(stderr);
++        fprintf(stderr, "%s\n", buf);
++        if (s_ll_park > 0) {   /* SPU_LOCKLINE_PARK: with it on, "waiting" above is wall time and includes the parked time */
++            static long long parks0;
++            const long long parks = __atomic_load_n(&s_ll_parks, __ATOMIC_RELAXED);
++            fprintf(stderr, "[lockline] per s: %.0f waits parked after %d us of spinning (SPU_LOCKLINE_PARK)\n",
++                    (double)(parks - parks0) / s, s_ll_park);
++            parks0 = parks;
++        }
++        fflush(stderr);
 +        ll_stat_sum(&prev);
 +        prev_ms = now;
 +        s_ll_next_ms = now + 1000ll * s_ll_stat;
@@ -80770,7 +81430,7 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
  #elif defined(_WIN32)
  /* Non-MSVC Windows keeps the plain spin, without a pthread dependency. */
  #include <stdatomic.h>
-@@ -104,6 +422,15 @@
+@@ -104,6 +493,15 @@
  }
  void spu_lockline_unlock(void) { if (pthread_mutex_unlock(&g_lockline)) abort(); }
  #endif
@@ -80786,7 +81446,7 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
  
  /* ===========================================================================
   * The reserved-line bitmap
-@@ -139,7 +466,167 @@
+@@ -139,7 +537,167 @@
  static spu_coh_entry* s_coh_ctxs;
  static spu_coh_watch* s_coh_watches;
  
@@ -80954,7 +81614,7 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
  
  void spu_coh_reserve(spu_context* ctx, uint32_t ea)
  {
-@@ -149,13 +636,19 @@
+@@ -149,13 +707,19 @@
       * the bitmap byte. */
      uint32_t line = ea >> SPU_COH_LINE_SHIFT;
      const unsigned char bit = (unsigned char)(1u << (line & 7));
@@ -80977,7 +81637,7 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
          if (entry->ctx == ctx) { __atomic_store_n(&ctx->coh_listed, 1, __ATOMIC_RELAXED); return; }
      spu_coh_entry* entry = (spu_coh_entry*)malloc(sizeof(*entry));
      if (!entry) {
-@@ -164,8 +657,14 @@
+@@ -164,8 +728,14 @@
          abort(); /* A missed holder loses invalidation events, including ABA. */
      }
      entry->ctx = ctx;
@@ -80994,7 +81654,7 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
      __atomic_store_n(&ctx->coh_listed, 1, __ATOMIC_RELAXED);
  }
  
-@@ -175,6 +674,7 @@
+@@ -175,6 +745,7 @@
      /* Arming the existing bitmap makes PPU stores/CAS and MFC writes use
       * the same serialized commit/notify path as SPU reservations. */
      spu_coh_reserve(NULL, ea);
@@ -81002,7 +81662,7 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
      watch->line = ea & ~127u;
      watch->wake = wake;
      watch->opaque = opaque;
-@@ -188,6 +688,7 @@
+@@ -188,6 +759,7 @@
          if (*link != watch) continue;
          *link = watch->next;
          watch->next = NULL;
@@ -81010,7 +81670,7 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
          return;
      }
  }
-@@ -225,6 +726,7 @@
+@@ -225,6 +797,7 @@
          break;
      }
      __atomic_store_n(&ctx->coh_listed, 0, __ATOMIC_RELAXED);
@@ -81018,7 +81678,7 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
      spu_lockline_unlock();
  }
  
-@@ -245,6 +747,7 @@
+@@ -245,6 +818,7 @@
              if (PS3_LOG_FIRST(_n, 16))
                  fprintf(stderr, "[spu-coh] leaked ctx %p (img=%d) dropped at thread exit\n",
                          (void*)c, entry->ctx->image_id);
@@ -81026,7 +81686,7 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
              *link = entry->next;
              free(entry);
          } else {
-@@ -343,38 +846,162 @@
+@@ -343,38 +917,162 @@
      __atomic_store_n(&ctx->resv_valid, 0, __ATOMIC_RELAXED);
      __atomic_store_n(&ctx->resv_ea, ea, __ATOMIC_RELAXED);
      __atomic_store_n(&ctx->resv_valid, 1, __ATOMIC_RELAXED);
@@ -81195,7 +81855,7 @@ diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
              SPU_EVENT_SET(c, SPU_EVENT_LR);
              __atomic_store_n(&c->resv_valid, 0, __ATOMIC_RELAXED);   /* reservation lost, PUTLLC must fail */
              /* SPU_PUTLLC_WHY=1: name the agent that killed it. A PUTLLC that
-@@ -386,15 +1013,18 @@
+@@ -386,15 +1084,18 @@
                    if ((++n % 200000) == 1)
                        fprintf(stderr, "[resv-lost] %llu: line 0x%08X taken from img=%d ctx=%p\n",
                                n, line, c->image_id, (void*)c); } }

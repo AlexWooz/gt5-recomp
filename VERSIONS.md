@@ -6,6 +6,7 @@ the launcher's Updates page shows the newest one's notes.
 
 | Version | Date | What changed |
 |---|---|---|
+| [v0.1.139](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.139) | 30 Nov 2026 | Small CPUs: the race keeps real time when the processor is short of cores; the drawing thread wakes its helper less often |
 | [v0.1.138](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.138) | 30 Nov 2026 | v0.1.138: force feedback strength works on every wheel |
 | [v0.1.137](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.137) | 29 Nov 2026 | v0.1.137: cockpit view look into turns |
 | [v0.1.136](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.136) | 29 Nov 2026 | v0.1.136: cockpit view level horizon and head movement |

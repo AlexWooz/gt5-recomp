@@ -373,7 +373,8 @@ Please don't ask for builds or share them. The [installer](#install) builds it f
 On most PCs the CPU sets the pace, so lower graphics settings rarely help. The launcher's **Speed: 30 fps**
 helps only when the graphics card is the limit. On a laptop, plug it in and set Windows' power mode to
 *Best performance* (and the maker's performance mode): a tester's laptop CPU was held at 2.9 GHz instead of
-4.2 by its power limit.
+4.2 by its power limit. On a CPU with few cores the race itself keeps real time: when it falls behind, its
+thread is put first.
 
 **Q: Setup says "venv\Scripts\python.exe is not recognized" or "cannot find analysis\version.json".**
 
@@ -698,9 +699,10 @@ the launcher.
 | `PS3_HANG_S=8` | Seconds without a new picture before a `[HANG]` report (`0` = none). |
 | `PS3_SLOW_FPS=6` / `PS3_SLOW_S=6` | A `[SLOW]` report below that frame rate for that long (`PS3_SLOW_FPS=0` = none). |
 | `PS3_VBLANK_THREAD=0` | Frame timing from the drawing loop instead of its own thread. |
+| `GT5_TICK_PRIO=0` | Don't put the race's own thread first when the race falls behind real time on a small CPU (`1` = always first). `GT5_TICK_LOG=1` logs the race clock's speed in `play.err`. |
 | `SPURS_SLOT_WAKE=0` | Wake every SPU worker for each job. |
 | `GT5_NATIVE_MIXER=0`, `GT5_NATIVE_SND=0`, `GT5_NATIVE_GEO=0` | Use the translated PS3 code instead of native PC code for the sound mixer, reverb/EQ or geometry jobs. `=2` runs both and logs differences. |
-| `LD_VX_RUN=0`, `LD_REC_BATCH=0` | Turn off two drawing speed-ups (same result, slower). |
+| `LD_VX_RUN=0`, `LD_REC_BATCH=0`, `LD_REC_WAKE=0` | Turn off three drawing speed-ups (same result, slower). |
 | `LD_VX_ASYNC=1`, `LD_VC_RANGE=1` | Two extra drawing speed-ups, off by default. |
 
 Most speed-ups in the patch can be switched off one by one to rule them out; each is described next to its

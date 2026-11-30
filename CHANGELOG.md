@@ -9,6 +9,19 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 30 Nov 2026
 
+🏷️ Released as **v0.1.139**
+
+🐢 **Small CPUs: the race keeps real time when the processor is short of cores**
+- GT5 steps its race 60 times a second on a thread of its own, and a step that comes late is not made up: the race runs slower than the clock (slow motion, even when the picture looks smooth). On a PS3 that thread had a processor thread to itself; here it shares the cores with seven SPU threads, the drawing threads and the main game thread. When the race falls behind while that thread is waiting for a core, it is now put first (above-normal priority) until it has room again.
+- Measured on 4 slow cores of the test PC, 12 cars, with other programs busy on the PC: 0.47 to 0.59 of real time before, 0.87 to 0.99 with it. On 26 Nov, switched on and off inside one race: 0.63 to 0.99 on 4 cores, 0.43 to 0.92 on 3. On a quiet PC 4 cores already kept 0.98 to 0.99 (now 1.00), and with 6 cores or more the race keeps time by itself and the thread is left alone.
+- `GT5_TICK_PRIO=0` in `settings.bat` turns it off, `1` keeps the thread first always. `GT5_TICK_LOG=1` writes the race clock's speed to `play.err` every 5 seconds (`clock 0.99x`).
+- There is no "two steps per frame" limit in the game, as the notes of 16 Nov had it.
+- Windows only for now (not Linux or the Steam Deck yet). Raced on Europe 1.00 with DirectX 12; on Europe 2.11 with the Master Mod it was started and counted the steps in the menus, not raced. Not tried on a real 4-core PC: if races ran in slow motion for you, [tell us](https://github.com/MormonFTP-hub/gt5-recomp/issues/new?template=1-tried-it.yml) what changed.
+
+🧵 **The drawing thread wakes its helper less often**
+- The thread that reads the game's drawing commands woke the recording thread about 1,500 times a frame on a slow processor, each a system call and a thread switch. It now wakes it every 8th time, at the end of each pass and whenever it waits for it; the same calls are recorded in the same order.
+- Switched on and off inside one race on 4 slow cores: 10 % less processor time a frame and 2 % more frames today (a busy PC), 9 to 11 % more frames in three runs on 26 Nov; on every core 4 % more frames. `LD_REC_WAKE=0` puts the old way back.
+
 🏷️ Released as **v0.1.138**
 
 🛞 **Force feedback strength now works on every wheel** (thanks amizz)

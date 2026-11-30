@@ -102,6 +102,7 @@ add_executable(gt5
     src/gt5_debug.cpp
     src/gt5_widescreen.cpp
     src/gt5_cockpit.cpp
+    src/gt5_ticks.cpp
     src/gt5_freecam.cpp
     src/gt5_padmap.cpp
     src/gt5_threadstats.cpp
