@@ -12467,31 +12467,51 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  /* ---- render state -------------------------------------------------------- */
  
  void rsx_draw_engine_decode_render_state(const rsx_dispatch* rsx,
-@@ -324,6 +666,23 @@
+@@ -324,6 +666,43 @@
      rsx_dsp_surface sf;
      rsx_dsp_get_surface(rsx, &sf);
      rs->alpha_ref_format = sf.color_format;
 +    /* NV4097_SET_ANTI_ALIASING_CONTROL bit 4 is alpha-to-coverage. The engine's
 +     * targets are single-sampled (antialiased ones as plain bigger images), so
 +     * there is no coverage to take away and a cut-out card comes out as a solid
-+     * polygon: GT5's cherry blossoms were flat grey rectangles. Half coverage is
-+     * the fair edge, so test at alpha 0.5, as rsx_live_draw.c does (LD_A2C).
-+     * PS3RECOMP_ENG_NO_A2C=1 draws them solid again. */
++     * polygon: GT5's cherry blossoms were flat grey rectangles. [a2c] As
++     * rsx_live_draw.c does (ld_a2c_mode, LD_A2C): on a 2x2 sample grid (the 720p
++     * scene, which GT5's resolve averages) each sample tests the alpha against a
++     * threshold of its own (RSX_FP_ALPHA_A2C, fp_alpha.w = 1 / the pass's scale), so
++     * a partly covered edge comes out as on the RSX, after the game's own alpha test
++     * if it has one on. Elsewhere the test at 0.5 unless the game tests itself: the
++     * 2x1 grid of 1080p is resampled column by column, not averaged, and the host-
++     * pixel pattern DirectX 12 uses under a temporal upscaler or a reduced scale
++     * (ld_a2c_pattern) is not made here. LD_A2C=0.5: those tests everywhere (as
++     * before); LD_A2C=0 or PS3RECOMP_ENG_NO_A2C=1: solid. */
 +    {
-+        static int a2c = -1;
-+        if (a2c < 0) a2c = getenv("PS3RECOMP_ENG_NO_A2C") == NULL;
-+        if (a2c && !rs->alpha_test_enable && (rsx_dsp_reg(rsx, 0x1D7Cu) & 0x10u)) {
-+            rs->alpha_test_enable = 1;
-+            rs->alpha_func = 0x0206u;   /* GEQUAL */
-+            rs->alpha_ref_raw = sf.color_format == 14u ? 0x3800u :          /* half 0.5 */
++        static int a2c = 2; static unsigned gen = ~0u;
++        if (gen != gt5_settings_gen()) {
++            gen = gt5_settings_gen();
++            const double v = gt5_setting_float("LD_A2C", 1.0);
++            a2c = getenv("PS3RECOMP_ENG_NO_A2C") || v <= 0.0 ? 0 : v < 1.0 ? 1 : 2;
++        }
++        if (a2c && (rsx_dsp_reg(rsx, 0x1D7Cu) & 0x10u)) {
++            const u32 sx = sf.aa_sx ? sf.aa_sx : 1u, sy = sf.aa_sy ? sf.aa_sy : 1u;
++            const int own = rs->alpha_test_enable && rs->alpha_func >= 0x0200u && rs->alpha_func <= 0x0206u;
++            const u32 half = sf.color_format == 14u ? 0x3800u :          /* half 0.5 */
 +                (sf.color_format == 15u || sf.color_format == 16u) ? 0x3F000000u : /* float 0.5 */
 +                128u;
++            if (a2c == 2 && sx == 2u && sy == 2u) {   /* by sample on the 2x2 grid only (see the comment) */
++                if (!own) rs->alpha_ref_raw = half;
++                rs->alpha_func = RSX_FP_ALPHA_A2C(sx, sy, own ? rs->alpha_func - 0x0200u : 7u);
++                rs->alpha_test_enable = 1;
++            } else if (!rs->alpha_test_enable) {
++                rs->alpha_test_enable = 1;
++                rs->alpha_func = 0x0206u;   /* GEQUAL */
++                rs->alpha_ref_raw = half;
++            }
 +        }
 +    }
      rs->rt_fp16 = sf.color_format == RSX_SURFACE_FMT_F_W16Z16Y16X16;
      rs->blend_enable = rsx_dsp_reg(rsx, M_BLEND_ENABLE) & 1;
      const u32 sfac = rsx_dsp_reg(rsx, M_BLEND_SFACTOR);
-@@ -646,8 +1005,43 @@
+@@ -646,8 +1025,43 @@
   * sample resolution, so the same memory declared without antialiasing is a
   * different layout, and drawing it into the larger target would squeeze the
   * frame into its left part. */
@@ -12536,7 +12556,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  {
      if (!want_w) want_w = g.width;
      if (!want_h) want_h = g.height;
-@@ -663,6 +1057,15 @@
+@@ -663,6 +1077,15 @@
                  g.surfaces[i].last_use = g.frames;
                  return i;
              }
@@ -12552,7 +12572,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
              slot = i;
              break;
          }
-@@ -692,17 +1095,39 @@
+@@ -692,17 +1115,39 @@
      u32 seed_row = 0;
      const void* seed = eng_surface_seed(location, offset, want_w, want_h,
                                          want_fmt, &seed_row);
@@ -12594,7 +12614,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      s->color_serial = 0;
      s->guest_dirty = 0;
      s->last_use = g.frames;
-@@ -720,7 +1145,9 @@
+@@ -720,7 +1165,9 @@
   * vtable path's target_for binds by. Resolution stops at the first member
   * that cannot be created, as that path stops at the first gap. Returns how
   * many were resolved, or 0. */
@@ -12605,7 +12625,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  {
      rsx_dsp_surface sf;
      rsx_dsp_get_surface(&g.rsx, &sf);
-@@ -729,9 +1156,16 @@
+@@ -729,9 +1176,16 @@
      const u32 sel = (sf.color_target == CELL_GCM_SURFACE_TARGET_1) ? 1u : 0u;
      const rsx_be_format fmt = eng_surface_format(sf.color_format);
      const u32 aa_grid = sf.aa_sx | (sf.aa_sy << 8);
@@ -12623,7 +12643,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      g.surfaces[first].pitch = sf.color_pitch[sel];
      slots[0] = first;
      u32 n = 1;
-@@ -747,7 +1181,7 @@
+@@ -747,7 +1201,7 @@
          const u32 slot = eng_surface_get(sf.color_location[i + 1],
                                           sf.color_offset[i + 1],
                                           g.surfaces[first].w, g.surfaces[first].h, fmt,
@@ -12632,7 +12652,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          if (slot == ENG_INVALID) break;
          g.surfaces[slot].pitch = sf.color_pitch[i + 1];
          /* A set naming one buffer twice would attach the same target twice,
-@@ -755,9 +1189,16 @@
+@@ -755,9 +1209,16 @@
          int seen = 0;
          for (u32 k = 0; k < n; k++) if (slots[k] == slot) seen = 1;
          if (seen) break;
@@ -12649,7 +12669,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  }
  
  /* ---- coherence with guest memory around 2D transfers ------------------- */
-@@ -856,6 +1297,160 @@
+@@ -856,6 +1317,160 @@
      }
  }
  
@@ -12810,7 +12830,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  void rsx_draw_engine_guest_read(u32 location, u32 offset, u32 pitch, u32 w, u32 h)
  {
      if (!g.ready || !g.be->readback || !pitch || !w || !h) return;
-@@ -868,6 +1463,21 @@
+@@ -868,6 +1483,21 @@
          return;
      }
      const eng_surface* s = &g.surfaces[slot];
@@ -12832,7 +12852,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      const u32 bpp = eng_transfer_bpp(s->fmt);
      /* The transfer counts 32-bit pixels, so w * 4 bytes per row; an FP16
       * surface pixel is two of them. Read back every surface pixel those bytes
-@@ -877,14 +1487,68 @@
+@@ -877,14 +1507,68 @@
      if (y + h > s->h) h = s->h - y;
      const u32 x = xb / bpp, skip = xb % bpp;
      const u32 n = (skip + bytes + bpp - 1u) / bpp;
@@ -12906,7 +12926,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      const int rgba = rsx_texture_argb_is_rgba();
      for (u32 r = 0; r < h; r++) {
          u8* dst = (u8*)eng_guest_ptr(NULL, location, offset + r * pitch, bytes);
-@@ -903,6 +1567,8 @@
+@@ -903,6 +1587,8 @@
      }
  }
  
@@ -12915,7 +12935,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32 h)
  {
      if (!g.ready || !g.be->color_target_write || !pitch || !w || !h) return;
-@@ -919,6 +1585,7 @@
+@@ -919,6 +1605,7 @@
      const eng_surface* s = &g.surfaces[slot];
      if (x + w > s->w) w = s->w - x;
      if (y + h > s->h) h = s->h - y;
@@ -12923,7 +12943,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      u8* rows = eng_coherence_buffer(w * 4u * h);
      if (!rows) return;
      const int rgba = rsx_texture_argb_is_rgba();
-@@ -931,6 +1598,19 @@
+@@ -931,6 +1618,19 @@
          fprintf(stderr, "[rsx engine] guest_wrote %u:0x%08X %ux%u -> surface 0x%08X at %u,%u:"
                          " %u non-zero pixels\n", location, offset, w, h, s->offset, x, y,
                  eng_nonzero_pixels(rows, w * h, 4u));
@@ -12943,7 +12963,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      g.be->color_target_write(g.be->user, s->handle, x, y, w, h, rows, w * 4u);
  }
  
-@@ -953,7 +1633,8 @@
+@@ -953,7 +1653,8 @@
      if (rt_h > z->ext_h) z->ext_h = rt_h < z->h ? rt_h : z->h;
  }
  
@@ -12953,7 +12973,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  {
      /* The attachment must cover the whole canvas: an early pass declaring a
       * smaller clip than the live viewport otherwise gets a target the host
-@@ -962,11 +1643,20 @@
+@@ -962,11 +1663,20 @@
      u32 want_h = rt_h > g.height ? rt_h : g.height;
      if (want_w > ENG_MAX_SURFACE_DIM || want_h > ENG_MAX_SURFACE_DIM)
          return ENG_INVALID;
@@ -12975,7 +12995,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
              if (z->w >= want_w && z->h >= want_h) {
                  z->last_use = g.frames;
                  eng_zdepth_extend(z, rt_w, rt_h);
-@@ -979,6 +1669,9 @@
+@@ -979,6 +1689,9 @@
          }
      }
      int evicted = 0;
@@ -12985,7 +13005,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      if (slot == ENG_MAX_ZDEPTHS) {
          if (g.n_zdepths < ENG_MAX_ZDEPTHS) {
              slot = g.n_zdepths;
-@@ -990,11 +1683,18 @@
+@@ -990,11 +1703,18 @@
          }
      }
  
@@ -13006,7 +13026,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      /* The old size's snapshot goes with it: it can never be valid again. */
      if (z->snapshot && g.be->texture_release) g.be->texture_release(g.be->user, z->snapshot);
      if (z->handle) g.be->depth_target_release(g.be->user, z->handle);
-@@ -1012,7 +1712,13 @@
+@@ -1012,7 +1732,13 @@
      z->guest_dirty = 0;
      z->last_use = g.frames;
      z->ext_w = z->ext_h = 0;
@@ -13020,7 +13040,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
      if (slot == g.n_zdepths) g.n_zdepths++;
      return slot;
-@@ -1038,7 +1744,8 @@
+@@ -1038,7 +1764,8 @@
      if (z->snapshot_valid && z->snapshot && z->snap_w == w && z->snap_h == h)
          return z->snapshot;
      if (!g.be->depth_snapshot) return 0;
@@ -13030,7 +13050,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      if (!tex) return 0;
      /* The stale copy goes. A depth clear invalidates the snapshot and the
       * next read takes a new one, so a shadow map cleared and read every frame
-@@ -1087,15 +1794,18 @@
+@@ -1087,15 +1814,18 @@
          !z->handle || !(bytes || d16) || !(t->format & RSX_TEX_FMT_LINEAR) ||
          t->cubemap || t->dimension == 3 || t->mipmaps > 1)
          return 0;
@@ -13054,7 +13074,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          if (!tex) return 0;
          if (z->conv) g.be->texture_release(g.be->user, z->conv);
          z->conv = tex;
-@@ -1376,7 +2086,9 @@
+@@ -1376,7 +2106,9 @@
                  e->rewritten = 0;
              } else if (readable && (sparse != e->sparse_hash ||
                               eng_texture_full_rehash(span, e->last_full_frame))) {
@@ -13064,7 +13084,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
                  e->last_full_frame = g.frames;
              }
              if (readable) e->sparse_hash = sparse;
-@@ -1388,8 +2100,10 @@
+@@ -1388,8 +2120,10 @@
                   * and the levels to upload would not all exist). */
                  const u32 into = (g.be->texture_upload_ordered && depth <= 1 &&
                                    e->levels == levels) ? e->handle : 0u;
@@ -13075,7 +13095,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
                  if (fresh && !into) {
                      g.be->texture_release(g.be->user, e->handle);
                      e->handle = fresh;
-@@ -1422,11 +2136,13 @@
+@@ -1422,11 +2156,13 @@
      e.last_hash_frame = g.frames;
      e.last_full_frame = g.frames - (index & (ENG_TEXHASH_FULL_EVERY - 1u));
      e.last_use_serial = ++g.texture_use_serial;
@@ -13089,7 +13109,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      if (e.handle && evicted) g.be->texture_release(g.be->user, evicted);
      if (e.handle || !evicted) g.textures[index] = e;
      return e.handle;
-@@ -1531,22 +2247,39 @@
+@@ -1531,22 +2267,39 @@
  static int eng_zdepth_to_guest(u32 slot)
  {
      eng_zdepth* z = &g.zdepths[slot];
@@ -13134,7 +13154,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      for (u32 r = 0; r < h; r++) {
          u8* dst = (u8*)eng_guest_ptr(NULL, z->location, z->offset + r * z->pitch, w * bpp);
          if (!dst) return 0;
-@@ -1586,8 +2319,9 @@
+@@ -1586,8 +2339,9 @@
   * the four combinations of a nearest/linear minification with a
   * nearest/linear mip filter) and mag [26:24]; SET_TEXTURE_CONTROL0 carries
   * max LOD at [18:7] and min LOD at [30:19], both 4.8 fixed point. RSX's LOD
@@ -13146,7 +13166,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  /* SET_TEXTURE_BORDER_COLOR as rsx_be_sampler_desc.border. The colour is
   * ARGB; a depth texture compares against its low 24 bits as depth. inFAMOUS
   * 2's sun shadow maps (DEPTH24_D8, wrap BORDER, a depth compare) set
-@@ -1609,6 +2343,7 @@
+@@ -1609,6 +2363,7 @@
      return 3u;                                     /* not expressible: edge clamp */
  }
  
@@ -13154,7 +13174,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  static void eng_decode_sampler(u32 filter, u32 wrap, u32 control0,
                                 rsx_be_sampler_desc* out)
  {
-@@ -1625,7 +2360,19 @@
+@@ -1625,7 +2380,19 @@
      out->max_lod = out->mip_present ? (float)((control0 >> 7) & 0xFFFu) / 256.0f
                                      : 0.0f;
      if (out->max_lod < out->min_lod) out->max_lod = out->min_lod;
@@ -13175,7 +13195,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
  /* ---- pipelines ----------------------------------------------------------- */
  
-@@ -1698,16 +2445,69 @@
+@@ -1698,16 +2465,69 @@
   * layout and by the pipeline, because they must not disagree: the built-in
   * program declares all sixteen inputs, so narrowing the layout for it would
   * leave the pipeline's vertex descriptor short of what the shader reads. */
@@ -13247,7 +13267,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      }
  
      /* A zero SET_SHADER_PROGRAM is "none", not "the program at offset 0": the
-@@ -1718,10 +2518,31 @@
+@@ -1718,10 +2538,31 @@
      if (rsx_dsp_reg(&g.rsx, 0x08E4)) {
          u32 fp_loc = 0;
          const u32 fp_off = rsx_dsp_fragment_program(&g.rsx, &fp_loc);
@@ -13283,7 +13303,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      }
  
      if (out_vp) *out_vp = vp_uc;
-@@ -1739,10 +2560,16 @@
+@@ -1739,10 +2580,16 @@
      const u8* uc = NULL;
      u32 instrs = 0;
      if (eng_guest_programs(&uc, &instrs, NULL, NULL)) {
@@ -13304,7 +13324,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      }
      rsx_vertex_layout_plan_init(layout, mask);
  }
-@@ -1911,19 +2738,82 @@
+@@ -1911,19 +2758,82 @@
          ? rsx_fp_structural_hash(fp_uc, fp_size, 1469598103934665603ull) : 0;
  }
  
@@ -13388,7 +13408,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
      const u32 fp_ctrl  = rsx_dsp_shader_control(&g.rsx);
      const u32 srgb_output = !fixed && rsx_fp_srgb_output_enabled(
-@@ -1934,19 +2824,42 @@
+@@ -1934,19 +2844,42 @@
      const u32 vtex_mask = eng_vtex_mask();
      /* BRB/CLB outcomes are baked into the program: the branch bits are
       * identity only for a program that tests them. */
@@ -13433,7 +13453,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          if (shadow[u].enabled) shadow_mask |= 1u << u;
      }
      u8 gamma_masks[RSX_DSP_NUM_TEXTURES] = {0};
-@@ -1954,7 +2867,14 @@
+@@ -1954,7 +2887,14 @@
          rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
          if (t.enabled) gamma_masks[u] = rsx_texture_gamma_mask(t.format, t.remap, t.filter, t.wrap);
      }
@@ -13449,7 +13469,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
          if (!(gamma_units & (1u << u))) gamma_masks[u] = 0;
      /* Texture sign expansion: SET_TEXTURE_ADDRESS's UNSIGNED_REMAP_BIASED
-@@ -1965,7 +2885,14 @@
+@@ -1965,7 +2905,14 @@
          rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
          if (t.enabled) expand_masks[u] = rsx_texture_expand_mask(t.format, t.remap, t.filter, t.wrap);
      }
@@ -13465,7 +13485,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
          if (!(expand_units & (1u << u))) expand_masks[u] = 0;
  
-@@ -1979,8 +2906,20 @@
+@@ -1979,8 +2926,20 @@
              unnorm_dim[u][0] = unnorm_dim[u][1] = unnorm_dim[u][2] = 0;
  
      g.fp_constants.count = 0;
@@ -13488,7 +13508,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
      /* An antialiased target is held at its sample grid; WPOS must still count
       * pixels (rsx_fp_apply_wpos_grid). */
-@@ -1988,6 +2927,9 @@
+@@ -1988,6 +2947,9 @@
      rsx_dsp_get_surface(&g.rsx, &sf);
      const u32 wpos_grid[2] = { sf.aa_sx ? sf.aa_sx : 1u, sf.aa_sy ? sf.aa_sy : 1u };
      const int wpos_scaled = !fixed && (wpos_grid[0] > 1u || wpos_grid[1] > 1u);
@@ -13498,7 +13518,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
      /* Identity: the vertex program's own bytes, the fragment program's
       * STRUCTURE (its inline constants are hoisted into the buffered block, so
-@@ -1999,9 +2941,24 @@
+@@ -1999,9 +2961,24 @@
          static const u32 fixed_tag = 0x4E464958u;   /* "XIFN" */
          key = eng_fnv1a(&fixed_tag, sizeof fixed_tag, key);
      } else {
@@ -13525,7 +13545,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          if (!key) return 0;
          const u32 fp_ctrl_key = fp_ctrl & 0x4Eu; /* colour width and fragment depth export */
          key = eng_fnv1a(&fp_ctrl_key, sizeof fp_ctrl_key, key);
-@@ -2019,6 +2976,7 @@
+@@ -2019,6 +2996,7 @@
          key = eng_fnv1a(&unnorm_mask, sizeof unnorm_mask, key);
          if (unnorm_mask) key = eng_fnv1a(unnorm_dim, sizeof unnorm_dim, key);
          if (wpos_scaled) key = eng_fnv1a(wpos_grid, sizeof wpos_grid, key);
@@ -13533,7 +13553,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      }
      key = eng_fnv1a(&layout->mask, sizeof layout->mask, key);
      key = eng_fnv1a(&layout->stride, sizeof layout->stride, key);
-@@ -2035,10 +2993,16 @@
+@@ -2035,10 +3013,16 @@
              *out_fixed = p->fixed;
              *out_tex_used = p->tex_used;
              *out_fp_hash = p->fp_hash;
@@ -13550,7 +13570,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
      u32 handle = 0;
      int vi = 1, fi = 1;
-@@ -2062,7 +3026,9 @@
+@@ -2062,7 +3046,9 @@
                  shadow_mask ? shadow : NULL, gamma_masks, expand_units ? expand_masks : NULL,
                  s_ps_hlsl, sizeof s_ps_hlsl, &nconst);
          if (fi > 0 && nconst != g.fp_constants.count) fi = -1;
@@ -13561,7 +13581,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
              rsx_fp_apply_wpos_grid(s_ps_hlsl, sizeof s_ps_hlsl, wpos_grid[0], wpos_grid[1]) < 0)
              fi = -1;
          if (fi > 0 && rsx_fp_apply_unnorm_scale(s_ps_hlsl, sizeof s_ps_hlsl, unnorm_mask,
-@@ -2076,10 +3042,25 @@
+@@ -2076,10 +3062,32 @@
              rsx_fp_apply_alpha_test_buffered(s_ps_hlsl, sizeof s_ps_hlsl,
                                               rs->alpha_func) < 0)
              fi = -1;
@@ -13585,10 +13605,17 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          handle = g.be->pipeline_create(g.be->user, s_vs_hlsl, s_ps_hlsl, rs,
 -                                       layout, layout->stride, rt_fmt, rt_count);
 +                                       layout, layout->stride, rt_fmt, be_rt_count);
++    if (!fixed && rs->alpha_test_enable && RSX_FP_ALPHA_IS_A2C(rs->alpha_func)) {   /* [a2c] */
++        static u32 n_a2c;
++        if (++n_a2c <= 4u || !(n_a2c & (n_a2c - 1u)))
++            fprintf(stderr, "[a2c] engine pipeline %u with alpha-to-coverage over a %ux%u sample grid (%u so far)%s\n", handle,
++                    RSX_FP_ALPHA_A2C_SX(rs->alpha_func), RSX_FP_ALPHA_A2C_SY(rs->alpha_func), n_a2c,
++                    strstr(s_ps_hlsl, "_rsx_a2c_i") ? "" : ": its text took the plain test at 0.5");
++    }
      const u64 fp_hash = fixed ? 0 : eng_fp_debug_hash(fp_uc, fp_size);
      /* RSX_ENGINE_SHADER_DUMP=<existing dir>: each new pipeline's two programs
       * as <dir>/pipe<handle>.vs.hlsl and .ps.hlsl, the handle being the one
-@@ -2123,6 +3104,8 @@
+@@ -2123,6 +3131,8 @@
      g.pipelines[g.n_pipelines].fp_hash = fp_hash;
      g.pipelines[g.n_pipelines].handle = handle;
      g.pipelines[g.n_pipelines].fixed = (u8)fixed;
@@ -13597,7 +13624,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      g.pipelines[g.n_pipelines].tex_used =
          (u16)(fixed ? 0xFFFFu : eng_sampled_units(s_ps_hlsl));
      *out_tex_used = g.pipelines[g.n_pipelines].tex_used;
-@@ -2130,6 +3113,7 @@
+@@ -2130,6 +3140,7 @@
      g.pipeline_index[slot] = (u16)(g.n_pipelines + 1u);
      g.n_pipelines++;
      *out_fixed = fixed;
@@ -13605,7 +13632,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      return handle;
  }
  
-@@ -2338,6 +3322,292 @@
+@@ -2338,6 +3349,292 @@
      dc.n_verts = dc.n_refs;
  }
  
@@ -13898,7 +13925,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  /* ---- sink ---------------------------------------------------------------- */
  
  static void sink_begin(void* user, const rsx_dispatch* r, u32 prim)
-@@ -2454,15 +3724,339 @@
+@@ -2454,15 +3751,339 @@
                                         const rsx_dsp_texture* t)
  {
      static u32 logs;
@@ -14241,7 +14268,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  }
  
  static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
-@@ -2473,6 +4067,7 @@
+@@ -2473,6 +4094,7 @@
      u32 mask = 0;
      u32 feedback[RSX_BE_MAX_COLOR_TARGETS] = {0};
      for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
@@ -14249,7 +14276,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          rsx_dsp_texture t;
          rsx_dsp_get_texture(&g.rsx, u, &t);
          /* A unit left enabled by an earlier draw but not sampled by this
-@@ -2482,6 +4077,7 @@
+@@ -2482,6 +4104,7 @@
          mask |= 1u << u;
          eng_decode_sampler(t.filter, t.wrap, t.control0, &samplers[u]);
          samplers[u].border = eng_border_class(t.format, t.border_color);
@@ -14257,7 +14284,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
          int sampled = -1, own = 0, surface_at = -1;
          /* DXT data is never a render target's output: no surface colour
-@@ -2492,6 +4088,57 @@
+@@ -2492,6 +4115,57 @@
           * target in Resistance: Fall of Man). Neither colour nor depth
           * surfaces are looked up for it. */
          const u32 base_fmt = t.format & RSX_TEX_FMT_BASE_MASK & ~(u32)RSX_TEX_FMT_UNNORM;
@@ -14315,7 +14342,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          const int compressed = base_fmt == RSX_TEX_FMT_DXT1 ||
                                 base_fmt == RSX_TEX_FMT_DXT23 ||
                                 base_fmt == RSX_TEX_FMT_DXT45;
-@@ -2508,6 +4155,7 @@
+@@ -2508,6 +4182,7 @@
              sampled = (int)i;
              break;
          }
@@ -14323,7 +14350,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          /* The depth at this address, when it was written after any colour
           * there: a depth-only pass names its zeta as a colour target too. */
          int zsrc = -1;
-@@ -2515,13 +4163,19 @@
+@@ -2515,13 +4190,19 @@
              const eng_zdepth* z = &g.zdepths[i];
              if (z->location != t.location || z->offset != t.offset || !z->depth_serial)
                  continue;
@@ -14346,7 +14373,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
              /* DEPTH24_D8 keeps the backend's own snapshot when it has one;
               * anything else goes through guest memory. */
              if (base_fmt == RSX_TEX_FMT_DEPTH24_D8 && current_zslot != (u32)zsrc) {
-@@ -2542,8 +4196,13 @@
+@@ -2542,8 +4223,13 @@
              eng_surface* s = &g.surfaces[surface_at];
              rsx_dsp_surface sf;
              rsx_dsp_get_surface(&g.rsx, &sf);
@@ -14361,7 +14388,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
              u32 k = 0;
              while (k < n_targets && target_slots[k] != (u32)surface_at) k++;
              if (k == n_targets) return eng_color_feedback_failure(u, s, &t);
-@@ -2575,17 +4234,59 @@
+@@ -2575,17 +4261,59 @@
              continue;
          }
          if (sampled >= 0) {
@@ -14426,7 +14453,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
                      g.zdepths[i].last_use = g.frames;
                      const u32 snap = eng_zdepth_snapshot(i, t.width, t.height);
                      if (snap) textures[u] = snap;
-@@ -2597,6 +4298,42 @@
+@@ -2597,6 +4325,42 @@
                                         t.width, t.height, t.mipmaps, t.pitch,
                                         (int)t.cubemap, t.remap & 0xFFFFu,
                                         (t.dimension == 3 && !t.cubemap) ? t.depth : 1u);
@@ -14469,7 +14496,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      }
      return mask;
  }
-@@ -2612,6 +4349,7 @@
+@@ -2612,6 +4376,7 @@
          rsx_dsp_get_vertex_texture(&g.rsx, u, &vt);
          eng_decode_sampler(vt.filter, vt.wrap, vt.control0, &samplers[u]);
          samplers[u].border = eng_border_class(vt.format, vt.border_color);
@@ -14477,7 +14504,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          /* A vertex unit has no crossbar, so its remap is the identity. */
          textures[u] = eng_texture_slot(vt.location, vt.offset, vt.format,
                                         vt.width, vt.height, vt.mipmaps,
-@@ -2691,6 +4429,22 @@
+@@ -2691,6 +4456,22 @@
      if (s_pd.state == 1 && s_pd.after_s &&
          difftime(time(NULL), s_pd.start) >= (double)s_pd.after_s && pd_open_index())
          fprintf(s_pd.index, "from a draw of frame %u, %u s in\n", g.frames, s_pd.after_s);
@@ -14500,7 +14527,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      return s_pd.state == 2;
  }
  
-@@ -2728,14 +4482,15 @@
+@@ -2728,14 +4509,15 @@
      default: return;
      }
      if (!s->handle || !s->w || !s->h || !g.be->readback) return;
@@ -14521,7 +14548,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
              const u8* p = raw + i * bpp;
              u8* o = rgb + i * 3u;
              if (s->fmt == RSX_BE_FMT_R8G8B8A8) {
-@@ -2755,8 +4510,8 @@
+@@ -2755,8 +4537,8 @@
                  o[0] = o[1] = o[2] = pd_unit(v);
              }
          }
@@ -14532,7 +14559,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          fclose(f);
      }
      free(raw);
-@@ -2770,8 +4525,8 @@
+@@ -2770,8 +4552,8 @@
      const eng_zdepth* z = &g.zdepths[zslot];
      *lo_out = *hi_out = -1.0f;
      if (!g.be->depth_readback || !z->handle) return;
@@ -14543,7 +14570,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      float* d = (float*)malloc((size_t)w * h * sizeof(float));
      u8* px = (u8*)malloc((size_t)w * h);
      FILE* f = (d && px) ? fopen(path, "wb") : NULL;
-@@ -3022,10 +4777,1869 @@
+@@ -3022,10 +4804,1869 @@
                  what, rc[0], rc[1], rc[2], rc[3], w, h);
  }
  
@@ -16413,7 +16440,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      /* Mixed geometry sources have no defined concatenation here. Reject the
       * whole group instead of drawing partial/misordered geometry. */
      if (dc.n_immediate && (dc.n_arr || dc.n_idx || dc.inl_bytes ||
-@@ -3051,12 +6665,23 @@
+@@ -3051,12 +6692,23 @@
  
      rsx_vertex_layout_plan layout;
      eng_vertex_layout(&layout);
@@ -16439,7 +16466,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          if (!eng_topology_rebuild(prim, dc.refs_remapped, &indexed)) return;
          n_draw = indexed
              ? rsx_draw_engine_topology_index_count(prim, dc.n_source_refs,
-@@ -3068,17 +6693,27 @@
+@@ -3068,17 +6720,27 @@
      rsx_be_render_state rs;
      rsx_draw_engine_decode_render_state(&g.rsx, &rs);
  
@@ -16473,7 +16500,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
      /* A guest program pair that will not translate has no fallback: the draw
       * is dropped, as the reference engine drops it. Substituting the built-in
-@@ -3087,12 +6722,24 @@
+@@ -3087,12 +6749,24 @@
      int pipeline_is_fixed = 1;
      u32 tex_used = 0;
      u64 fp_hash = 0;
@@ -16500,7 +16527,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
      /* Textures before any pipeline or target binding: a cache refresh can
       * replace a resource, and the backend is free to submit while doing it. */
-@@ -3107,10 +6754,35 @@
+@@ -3107,10 +6781,35 @@
      const u32 tex_mask = sink_bind_textures(targets, n_targets, zslot, tex_used,
                                              textures, samplers);
      if (tex_mask == ENG_INVALID) return;
@@ -16537,7 +16564,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          if (!dc_reserve_indices(n_draw)) return;
          rsx_draw_engine_write_topology_indices(
              prim, dc.n_source_refs, dc.cuts, dc.n_cuts,
-@@ -3136,8 +6808,41 @@
+@@ -3136,8 +6835,41 @@
          xf[5] = -((vp.translate[1] - Hv * 0.5f) / (Hv * 0.5f));
          xf[6] = vp.translate[2];
      }
@@ -16581,7 +16608,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
      /* The buffered fragment constants, then fp_alpha: the layout
       * rsx_fp_decompile_buffered_ex compiled the shader against. */
-@@ -3160,34 +6865,68 @@
+@@ -3160,34 +6892,68 @@
        const u32 win = rsx_dsp_reg(&g.rsx, 0x1D88);
        alpha[1] = ((win >> 12) & 0xFu) ? (float)(win & 0xFFFu) : 0.0f;
        alpha[2] = ((win >> 16) & 0xFu) ? -0.5f : 0.0f;
@@ -16658,7 +16685,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          g.be->set_scissor(g.be->user, sc[0], sc[1], sc[2], sc[3]);
      }
      /* Dynamic, and deliberately outside the pipeline key. */
-@@ -3219,23 +6958,62 @@
+@@ -3219,23 +6985,62 @@
              if (slope != slope) slope = 0.0f;   /* NaN */
              if (units != units) units = 0.0f;
          }
@@ -16725,7 +16752,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      }
  }
  
-@@ -3243,21 +7021,25 @@
+@@ -3243,21 +7048,25 @@
  {
      (void)user; (void)r;
      if (!g.ready) return;
@@ -16762,7 +16789,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
          const u32 c = rsx_dsp_clear_color(&g.rsx);
          const float rgba[4] = {
              (float)((c >> 16) & 0xFF) / 255.0f,
-@@ -3277,6 +7059,11 @@
+@@ -3277,6 +7086,11 @@
              if (!part) continue;
              if (part == 2 && g.be->clear_color_rect) {
                  eng_log_rect_clear("colour", rc, s->w, s->h);
@@ -16774,7 +16801,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
                  g.be->clear_color_rect(g.be->user, s->handle, rgba,
                                         rc[0], rc[1], rc[2], rc[3]);
              } else
-@@ -3286,63 +7073,264 @@
+@@ -3286,63 +7100,264 @@
          if (wrote) eng_surfaces_wrote(targets, n_targets);
      }
      if (mask & (RSX_CLEAR_DEPTH | RSX_CLEAR_STENCIL)) {
@@ -17096,7 +17123,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  
  /* Resolve a flip's buffer id to a REGISTERED surface rather than whatever is
   * currently bound: the live target at that instant is often an offscreen
-@@ -3360,12 +7348,29 @@
+@@ -3360,12 +7375,29 @@
      return eng_current_surface();
  }
  
@@ -17126,7 +17153,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      if (getenv("PS3RECOMP_METAL_FRAME_DUMP") && g.frames % 120 == 0) {
          u32 current = eng_current_surface();
          fprintf(stderr, "[rsx capture] frame=%u buffer=%u selected=%u current=%u draws=%u surfaces=%u\n",
-@@ -3375,9 +7380,36 @@
+@@ -3375,9 +7407,36 @@
                      i, g.surfaces[i].location, g.surfaces[i].offset,
                      g.surfaces[i].w, g.surfaces[i].h, g.surfaces[i].handle);
      }
@@ -17164,7 +17191,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      g.frames++;
      g.last_guest_draws = g.guest_draws;
      g.guest_draws = 0;
-@@ -3430,7 +7462,7 @@
+@@ -3430,7 +7489,7 @@
        s_texhash_full_always = e && *e && strcmp(e, "0") != 0; }
      { const char* e = getenv("PS3RECOMP_ENG_DEPTH_VIA_GUEST");
        s_depth_via_guest = e && *e && strcmp(e, "0") != 0; }
@@ -17173,7 +17200,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      if (!g.vp_cb) return -1;
      if (g.be->init && g.be->init(g.be->user, g.width, g.height) != 0) {
          free(g.vp_cb); g.vp_cb = NULL;
-@@ -3448,6 +7480,7 @@
+@@ -3448,6 +7507,7 @@
      sink.flip             = sink_flip;
      rsx_dispatch_init(&g.rsx, &sink);
      g.ready = 1;
@@ -17181,7 +17208,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      /* Display buffers the title registered before the backend came up. */
      cellGcm_replay_display_buffers_to_engine();
      fprintf(stderr, "[rsx engine] register-file draw engine up (%ux%u)\n",
-@@ -3460,18 +7493,47 @@
+@@ -3460,18 +7520,47 @@
      if (!g.be) return;
      if (g.ready && g.be->submit_and_wait)
          g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_SHUTDOWN);
@@ -17230,7 +17257,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
      if (g.ready && g.be->shutdown) g.be->shutdown(g.be->user);
  
      rsx_draw_engine_set_guest_memory(NULL, NULL);
-@@ -3524,7 +7586,9 @@
+@@ -3524,7 +7613,9 @@
       * re-present a double-buffered title's OTHER scanout. Presenting twice is
       * harmless either way -- the engine never clears the surface, so a second
       * present just blits the same image again. */
@@ -17240,7 +17267,7 @@ diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
  }
  
  void rsx_draw_engine_present_buffer(u32 buffer_id)
-@@ -3551,7 +7615,7 @@
+@@ -3551,7 +7642,7 @@
      const eng_surface* s = &g.surfaces[slot];
      if (!s->handle || s->fmt != RSX_BE_FMT_R8G8B8A8 || !s->w || !s->h) return 0;
      u8 px[4] = { 0, 0, 0, 0 };
@@ -17986,7 +18013,115 @@ diff --git a/libs/video/rsx_fp_decompiler.c b/libs/video/rsx_fp_decompiler.c
  }
  
  static float fp_half_to_float(u16 h)
-@@ -1858,5 +2023,5 @@
+@@ -1485,6 +1650,8 @@
+     if (!hlsl || out_size == 0)
+         return -1;
+ 
++    /* [a2c] no fp_alpha here: the plain test (the game's own, or GEQUAL at ref) */
++    func = RSX_FP_ALPHA_PLAIN(func);
+     const u32 cmp = func >= 0x0200u && func <= 0x0207u ? func - 0x0200u : 7u;
+     if (cmp == 7u)
+         return 0;
+@@ -1523,11 +1690,44 @@
+     return 1;
+ }
+ 
++/* [a2c] The threshold of the guest sample a host pixel belongs to, _rsx_a2c_i being its place in the
++ * pixel's sx x sy grid (see RSX_FP_ALPHA_A2C); NULL for a grid of one sample. */
++static const char* fp_a2c_threshold(u32 sx, u32 sy)
++{
++    if (sx == 2u && sy == 2u)   /* Bayer: 0 2 / 3 1 */
++        return "(float(((_rsx_a2c_i.x ^ _rsx_a2c_i.y) << 1) | _rsx_a2c_i.y) + 0.5) * 0.25";
++    if (sx == 2u && sy == 1u) return "(_rsx_a2c_i.x != 0u ? 0.75 : 0.25)";
++    if (sx == 1u && sy == 2u) return "(_rsx_a2c_i.y != 0u ? 0.75 : 0.25)";
++    return NULL;
++}
++
+ int rsx_fp_apply_alpha_test_buffered(
+     char* hlsl, u32 out_size, u32 func)
+ {
+     if (!hlsl || out_size == 0)
+         return -1;
++
++    /* [a2c] Alpha-to-coverage (RSX_FP_ALPHA_A2C): the alpha against the sample's own threshold, after the
++     * game's own test if it has one. The position the threshold is picked by is kept at the top of main,
++     * before a WPOS line put there earlier (rsx_fp_apply_wpos_grid, a resolution scale's) rewrites
++     * input.position. A program without the usual entry line, or a grid this does not know, gets the plain
++     * test (RSX_FP_ALPHA_PLAIN). */
++    static const char a2c_keep[] = "    const float2 _rsx_a2c_pos = input.position.xy;\n";
++    const char* a2c_ref = NULL;
++    char* a2c_body = NULL;
++    u32 a2c_own = 7u;   /* the game's own comparison alongside the coverage; 7 none */
++    const int a2c_host = RSX_FP_ALPHA_IS_A2C(func) && RSX_FP_ALPHA_A2C_IS_HOST(func);
++    if (RSX_FP_ALPHA_IS_A2C(func)) {
++        a2c_ref = fp_a2c_threshold(RSX_FP_ALPHA_A2C_SX(func), RSX_FP_ALPHA_A2C_SY(func));
++        static const char* const entries[] = { "main(PSInput input) : SV_TARGET {\n", "main(PSInput input) {\n" };
++        for (size_t i = 0; i < sizeof entries / sizeof entries[0] && a2c_ref && !a2c_body; ++i) {
++            char* at = strstr(hlsl, entries[i]);
++            if (at) a2c_body = at + strlen(entries[i]);
++        }
++        if (!a2c_body || strstr(hlsl, "_rsx_a2c_pos")) a2c_ref = NULL, a2c_body = NULL;
++        a2c_own = RSX_FP_ALPHA_A2C_CMP(func);
++        func = RSX_FP_ALPHA_PLAIN(func);
++    }
+ 
+     const u32 cmp =
+         func >= 0x0200u && func <= 0x0207u ? func - 0x0200u : 7u;
+@@ -1548,24 +1748,48 @@
+     char output[96];
+     memcpy(output, expression, (size_t)(terminator - expression));
+     output[terminator - expression] = '\0';
++    if (a2c_body && a2c_body > marker) a2c_ref = NULL, a2c_body = NULL;
+ 
+     const int mrt = fp_returns_struct(hlsl);
+-    char pass[96];
+-    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", pass, sizeof(pass));
+-    char suffix[512];
++    const char* const alpha_of = mrt ? "_rsx_out.t0" : "_rsx_out";
++    char pass[256];
++    if (a2c_ref) {   /* [a2c] the game's test if any, and the sample's threshold */
++        char own[96];
++        own[0] = '\0';
++        if (a2c_own != 7u) {
++            fp_alpha_pass_expr(a2c_own, alpha_of, own, sizeof(own));
++            strcat(own, " && ");
++        }
++        snprintf(pass, sizeof(pass), "%s%s.a >= _rsx_a2c_t", own, alpha_of);
++    } else
++        fp_alpha_pass_expr(cmp, alpha_of, pass, sizeof(pass));
++    char a2c_lines[320];
++    a2c_lines[0] = '\0';
++    if (a2c_ref)   /* the guest sample a host pixel is in, or (RSX_FP_ALPHA_A2C_IS_HOST) the host pixel itself */
++        snprintf(a2c_lines, sizeof(a2c_lines),
++                 "    const uint2 _rsx_a2c_i = (uint2)(_rsx_a2c_pos%s) & 1u;\n"
++                 "    const float _rsx_a2c_t = %s;\n",
++                 a2c_host ? "" : " * (fp_alpha.w != 0.0 ? fp_alpha.w : 1.0)", a2c_ref);
++    char suffix[1024];
+     const int n = snprintf(
+         suffix, sizeof(suffix),
+         "    %s _rsx_out = %s;\n"
+         "    const float _rsx_alpha_ref = fp_alpha.x;\n"
++        "%s"
+         "    if (!(%s)) discard;\n"
+         "    return _rsx_out;\n}\n",
+-        mrt ? "PSOutput" : "float4", output, pass);
++        mrt ? "PSOutput" : "float4", output, a2c_lines, pass);
+     if (n < 0 || (u32)n >= sizeof(suffix))
+         return -1;
+     const size_t prefix = (size_t)(marker - hlsl);
+-    if (prefix + (size_t)n + 1 > out_size)
++    const size_t keep_n = a2c_ref ? sizeof a2c_keep - 1u : 0u;
++    if (prefix + (size_t)n + keep_n + 1 > out_size)
+         return -1;
+     memcpy(marker, suffix, (size_t)n + 1);
++    if (a2c_ref) {
++        memmove(a2c_body + keep_n, a2c_body, prefix + (size_t)n + 1 - (size_t)(a2c_body - hlsl));
++        memcpy(a2c_body, a2c_keep, keep_n);
++    }
+     return 1;
+ }
+ 
+@@ -1858,5 +2082,5 @@
      const u8 gamma_masks[16], char* out, u32 out_size, u32* out_constant_count)
  {
      return rsx_fp_decompile_internal(ucode, max_bytes, ctrl, tex_cube_mask, 0,
@@ -18012,7 +18147,51 @@ diff --git a/libs/video/rsx_fp_decompiler.h b/libs/video/rsx_fp_decompiler.h
  } rsx_fp_shadow_desc;
  void rsx_fp_shadow_desc_from_texture(rsx_fp_shadow_desc* out, u32 format,
      u32 dimension, u32 cube, u32 mips, u32 filter, u32 address, u32 control0);
-@@ -232,6 +240,23 @@
+@@ -171,9 +179,42 @@
+     const u8* ucode, u32 max_bytes, u64 seed);
+ 
+ /* Buffered-alpha counterpart to rsx_fp_apply_alpha_test. It emits the compare
+- * against fp_alpha.x from PSConstants instead of embedding a numeric value. */
++ * against fp_alpha.x from PSConstants instead of embedding a numeric value.
++ * func may also be RSX_FP_ALPHA_A2C(sx, sy, cmp) (below). */
+ int rsx_fp_apply_alpha_test_buffered(
+     char* hlsl, u32 out_size, u32 func);
++
++/* [a2c] Alpha-to-coverage (NV4097_SET_ANTI_ALIASING_CONTROL bit 4) on a target held at its antialias
++ * sample grid (rsx_dsp_surface aa_sx x aa_sy, each guest sample a host pixel, or a block of them at a
++ * resolution scale), passed to rsx_fp_apply_alpha_test(_buffered) as an alpha "function" the renderers put in their
++ * render state in place of the alpha test. On the RSX the fragment's alpha sets how many of the pixel's
++ * samples it covers, and the game's resolve averages them, so a cut-out's edge comes out partly covered;
++ * here each sample is shaded on its own, so the coverage is the alpha test against a threshold of its own
++ * per sample, (i + 0.5) / n for the i-th of n (a 2x2 grid in Bayer order): k of n samples pass for alpha in
++ * [(k - 0.5) / n, (k + 0.5) / n), as the RSX's mask, and the resolve averages them back to k / n. Every host
++ * pixel of one guest sample takes that sample's threshold (fp_alpha.w = 1 / the draw's resolution scale,
++ * 0 at guest size), so nothing but the samples' own pattern exists and the resolve's average takes it out
++ * where the game's resolve does average its samples (the renderers decide: rsx_live_draw.c ld_a2c_pattern).
++ * The game's own alpha test, when it has one on as well, still decides first (the RSX runs both: a
++ * fragment the test rejects covers nothing): its comparison rides along as cmp (the CELL_GCM function
++ * minus 0x200; 7 = none) against fp_alpha.x, the game's reference. 0xA000 | cmp << 8 | sx << 4 | sy: fits
++ * 16 bits (rsx_found_prog_rule.alpha_func) and never meets a GCM function (0x200..0x207). The buffered
++ * text needs fp_alpha.w; the literal-constant function (rsx_fp_apply_alpha_test), a grid of one sample
++ * or a program it can't place the position line in get the plain test instead: the game's own, or GEQUAL
++ * at fp_alpha.x (the renderers put 0.5 there when the game has no test of its own). */
++#define RSX_FP_ALPHA_A2C(sx, sy, cmp) (0xA000u | (((u32)(cmp) & 7u) << 8) | (((u32)(sx) & 15u) << 4) | ((u32)(sy) & 15u))
++/* ... or with the thresholds spread over host pixels instead of guest samples (bit 11): a 2x2 Bayer
++ * pattern by SV_Position alone, for a picture that something after the game averages pixel by pixel (a
++ * temporal upscaler, or a reduction of a larger resolution scale to the window); sx = sy = 2. */
++#define RSX_FP_ALPHA_A2C_HOST(cmp) (0xA800u | (((u32)(cmp) & 7u) << 8) | 0x22u)
++#define RSX_FP_ALPHA_A2C_IS_HOST(f) (((u32)(f) & 0x0800u) != 0u)
++#define RSX_FP_ALPHA_IS_A2C(f)    (((u32)(f) & 0xFFFFF000u) == 0xA000u)
++#define RSX_FP_ALPHA_A2C_CMP(f)   (((u32)(f) >> 8) & 7u)
++#define RSX_FP_ALPHA_A2C_SX(f)    (((u32)(f) >> 4) & 15u)
++#define RSX_FP_ALPHA_A2C_SY(f)    ((u32)(f) & 15u)
++/* The plain alpha function an A2C one falls back to (above); any other function as it is. */
++#define RSX_FP_ALPHA_PLAIN(f)     (RSX_FP_ALPHA_IS_A2C(f) ? (RSX_FP_ALPHA_A2C_CMP(f) == 7u ? 0x0206u : \
++                                   0x0200u + RSX_FP_ALPHA_A2C_CMP(f)) : (u32)(f))
+ 
+ /* Plan one 256-byte-aligned allocation in a fence-retired PS constant ring.
+  * Returns 1 when it fits, 0 when the caller must submit/wait/reset first, and
+@@ -232,6 +273,23 @@
      const rsx_fp_shadow_desc shadow[16], const u8 gamma_masks[16],
      const u8 expand_masks[16],
      char* out, u32 out_size, u32* out_constant_count);
@@ -21173,7 +21352,7 @@ diff --git a/libs/video/rsx_standin.c b/libs/video/rsx_standin.c
 new file mode 100644
 --- /dev/null
 +++ b/libs/video/rsx_standin.c
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,382 @@
 +/*
 + * [standin] See rsx_standin.h. The encoder walks a fragment program exactly as rsx_fp_decompile_internal does
 + * (the same constant-slot rule, the same block opening and closing), so the pixel shader in
@@ -21381,6 +21560,8 @@ new file mode 100644
 +    else if (d->wpos_mode == 2u) f |= 8u;
 +    if (d->alpha_test && d->alpha_func >= 0x200u && d->alpha_func <= 0x206u)
 +        f |= 16u | ((d->alpha_func - 0x200u) << 5);
++    else if (d->alpha_test && RSX_FP_ALPHA_IS_A2C(d->alpha_func))   /* [a2c] until its pipeline is made: the plain */
++        f |= 16u | ((RSX_FP_ALPHA_PLAIN(d->alpha_func) - 0x200u) << 5);   /* test, the game's own or 0.5 */
 +    s->flags = f;
 +    s->wpos[0] = d->wpos_x ? d->wpos_x : 1u;
 +    s->wpos[1] = d->wpos_y ? d->wpos_y : 1u;
@@ -61679,7 +61860,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static u64 live_legacy_pso_key(void);
  static void ld_vertex_diag_emit(const char* reason, int dump_surface);
  
-@@ -1374,7 +2378,59 @@
+@@ -1374,7 +2378,140 @@
      u32 stencil_enable, stencil_two_sided;
      u32 s_func, s_func_mask, s_write_mask, s_fail, s_zfail, s_zpass;
      u32 bs_func, bs_fail, bs_zfail, bs_zpass;
@@ -61736,30 +61917,119 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +    if (on < 0) { const char* e = getenv("LD_DEPTH_CLIP"); on = e && atoi(e) != 0; }
 +    return on;
 +}
++
++/* [a2c] LD_A2C: what a draw with alpha-to-coverage on (NV4097_SET_ANTI_ALIASING_CONTROL 0x1D7C bit 4)
++ * gets. Surfaces here are single-sampled: an antialiased target is held at its sample grid, each guest
++ * sample a host pixel (a block of them at a resolution scale), so there is no coverage mask to take
++ * away, and a cut-out card drawn as it is comes out a solid polygon (GT5's trees are octagons).
++ *   unset, 1  coverage, where something averages it (ld_a2c_pattern): the alpha is tested against an
++ *             ordered threshold, (i + 0.5) / 4 in Bayer order, so k of 4 places pass as k of the RSX's
++ *             samples would, and the average gives the edge a partial coverage instead of a hard stair:
++ *               - the 2x2 grid of the 720p scene: by guest sample (RSX_FP_ALPHA_A2C), averaged by the
++ *                 game's own resolve (measured: thin fence wires keep their weight, 14 % of their pixels
++ *                 in between, no dots);
++ *               - a scene drawn at 2x or more of the window (reduced by the box filter): by host pixel
++ *                 (RSX_FP_ALPHA_A2C_HOST, a 2x2 pattern);
++ *             elsewhere the test at 0.5 as before, and always on a temporal upscaler's scene (DLSS / DLAA
++ *             / FSR): it does not average the pattern away (measured 30 Nov, DLAA at 1x on the same paused
++ *             view: the 2x2 pattern came out as dashed fence wires). Not by sample on the 2x1 grid of the 1080p scene: GT5
++ *             resamples those 2304 columns to 1728 without averaging pairs, so a per-sample threshold
++ *             showed as dotted fence wires (measured, same paused view). An alpha test of the game's own
++ *             still runs first (the RSX does both).
++ *   0.5       the alpha test at 0.5 on every such draw, or the game's own alone (v0.1.138 and before:
++ *             hard, aliased edges).
++ *   0         drawn solid (no test at all).
++ * Read through the settings registry (it follows gt5_settings_gen), so GT5_SET_CYCLE="LD_A2C=0.5|1,20"
++ * compares them in one run. The mode is in the alpha function, which is in every pipeline key and every
++ * [prep] record: each mode has pipelines of its own, made from the same text whichever path makes them.
++ * Until a coverage pipeline is made, the stand-in (rsx_standin.c) runs the plain test (RSX_FP_ALPHA_PLAIN:
++ * 0.5 in fp_alpha.x, or the game's own).
++ * LD_A2C_LOG=1: once a second, how many draws of the frame were alpha-to-coverage ones. */
++static int ld_a2c_mode(void)
++{
++    static int mode = 2; static unsigned gen = ~0u;
++    if (gen != gt5_settings_gen()) {
++        gen = gt5_settings_gen();
++        const double v = gt5_setting_float("LD_A2C", 1.0);
++        mode = v <= 0.0 ? 0 : v < 1.0 ? 1 : 2;
++    }
++    return mode;
++}
++/* [a2c] Which coverage pattern a draw into sf (an sx x sy grid) gets (see above): 2 by host pixel, 1 by
++ * guest sample, 0 none (the test at 0.5). None on a temporal upscaler's scene (s_scn.sig; the mirror and
++ * the other targets are not accumulated); g_rs_draw is the scale of the draw being set up (get_pso). */
++static int ld_a2c_pattern(const rsx_dsp_surface* sf, u32 sx, u32 sy)
++{
++    if (s_up.ready && !LD_UP_SMAA() && s_scn.sig_valid && sf->color_location[0] == s_scn.sig.loc &&
++        sf->color_offset[0] == s_scn.sig.off) return 0;
++    if (g.out_w && g_rs_draw * (float)g.width >= 1.99f * (float)g.out_w) return 2;
++    return sx == 2u && sy == 2u ? 1 : 0;
++}
++static u32 s_a2c_draws, s_a2c_grid_draws, s_a2c_own_draws, s_a2c_cov_draws[2], s_a2c_pipes;   /* this frame's draws (LD_A2C_LOG); pipelines */
++/* The targets alpha-to-coverage draws go to, each named once in the log (the first 12), with or without
++ * an alpha test of the game's own. */
++static void ld_a2c_note(const rsx_dsp_surface* sf, const render_state_t* rs, float scale)
++{
++    static struct { u32 loc, off, cw, ch, grid; } seen[12];
++    static u32 n_seen;
++    const u32 sx = sf->aa_sx ? sf->aa_sx : 1u, sy = sf->aa_sy ? sf->aa_sy : 1u;
++    const u32 own = rsx_dsp_reg(&g.rsx, M_ALPHA_TEST_ENABLE) & 1u;
++    s_a2c_draws++;
++    if (sx * sy > 1u) s_a2c_grid_draws++;
++    if (own) s_a2c_own_draws++;
++    const u32 pat = RSX_FP_ALPHA_IS_A2C(rs->alpha_func) ? (RSX_FP_ALPHA_A2C_IS_HOST(rs->alpha_func) ? 2u : 1u) : 0u;
++    if (pat) s_a2c_cov_draws[pat - 1u]++;
++    if (n_seen >= 12u) return;
++    const u32 kind = sx << 4 | sy | own << 8 | pat << 9;
++    for (u32 i = 0; i < n_seen; i++)
++        if (seen[i].loc == sf->color_location[0] && seen[i].off == sf->color_offset[0] && seen[i].cw == sf->clip_w &&
++            seen[i].ch == sf->clip_h && seen[i].grid == kind) return;
++    seen[n_seen].loc = sf->color_location[0]; seen[n_seen].off = sf->color_offset[0];
++    seen[n_seen].cw = sf->clip_w; seen[n_seen].ch = sf->clip_h; seen[n_seen].grid = kind;
++    n_seen++;
++    char how[96];
++    if (own) snprintf(how, sizeof how, " after the game's own alpha test (0x%X, ref %.3f)", rsx_dsp_reg(&g.rsx, M_ALPHA_FUNC),
++                      (double)rsx_fp_alpha_ref(rsx_dsp_reg(&g.rsx, M_ALPHA_REF), sf->color_format));
++    else how[0] = '\0';
++    fprintf(stderr, "[a2c] frame %u: alpha-to-coverage draws into %u:0x%X, %ux%u samples (grid %ux%u, format %u),"
++                    " drawn at x%.3f: %s%s\n", g_ld_frames, sf->color_location[0], sf->color_offset[0], sf->clip_w,
++            sf->clip_h, sx, sy, sf->color_format, (double)scale,
++            pat == 2u ? "coverage by host pixel (2x2)" : pat == 1u ? "coverage over the samples" :
++            own ? "the game's own alpha test alone" :
++            rs->alpha_test_enable ? "the alpha test at 0.5" : "drawn solid (LD_A2C=0)", RSX_FP_ALPHA_IS_A2C(rs->alpha_func) ? how : "");
++}
  
  static void decode_render_state(render_state_t* rs)
  {
-@@ -1385,6 +2441,19 @@
+@@ -1385,6 +2522,27 @@
      rsx_dsp_surface alpha_surface;
      rsx_dsp_get_surface(&g.rsx, &alpha_surface);
      rs->alpha_ref_format = alpha_surface.color_format;
-+    /* NV4097_SET_ANTI_ALIASING_CONTROL bit 4 is alpha-to-coverage. Surfaces here are
-+     * single-sampled, so there is no coverage to take away and a cut-out card comes out
-+     * as a solid polygon: GT5's trees are octagons. Half coverage is the fair edge, so
-+     * test at alpha 0.5. LD_A2C=0 draws them solid again. */
-+    { static int a2c = -1;
-+      if (a2c < 0) { const char* e = getenv("LD_A2C"); a2c = !e || atoi(e) != 0; }
-+      if (a2c && !rs->alpha_test_enable && (rsx_dsp_reg(&g.rsx, 0x1D7C) & 0x10u)) {
-+          rs->alpha_test_enable = 1;
-+          rs->alpha_func = 0x0206u;   /* GEQUAL */
-+          rs->alpha_ref_raw = alpha_surface.color_format == 14u ? 0x3800u :
-+              (alpha_surface.color_format == 15u || alpha_surface.color_format == 16u)
-+                  ? 0x3F000000u : 128u;
++    /* NV4097_SET_ANTI_ALIASING_CONTROL bit 4 is alpha-to-coverage: see ld_a2c_mode (LD_A2C). The game's
++     * own alpha test, when it has one on, is kept: alone in the 0.5 mode and on a target with no grid (as
++     * before), ahead of the coverage on a grid (RSX_FP_ALPHA_A2C carries it, against its own reference). */
++    { const int a2c = ld_a2c_mode();
++      if (a2c && (rsx_dsp_reg(&g.rsx, 0x1D7C) & 0x10u)) {
++          const u32 sx = alpha_surface.aa_sx ? alpha_surface.aa_sx : 1u, sy = alpha_surface.aa_sy ? alpha_surface.aa_sy : 1u;
++          const int own = rs->alpha_test_enable && rs->alpha_func >= 0x0200u && rs->alpha_func <= 0x0206u;
++          const u32 half = alpha_surface.color_format == 14u ? 0x3800u :
++              (alpha_surface.color_format == 15u || alpha_surface.color_format == 16u) ? 0x3F000000u : 128u;
++          const int pat = a2c == 2 ? ld_a2c_pattern(&alpha_surface, sx, sy) : 0;
++          if (pat) {
++              const u32 cmp = own ? rs->alpha_func - 0x0200u : 7u;
++              if (!own) rs->alpha_ref_raw = half;
++              rs->alpha_func = pat == 2 ? RSX_FP_ALPHA_A2C_HOST(cmp) : RSX_FP_ALPHA_A2C(sx, sy, cmp);
++              rs->alpha_test_enable = 1;
++          } else if (!rs->alpha_test_enable) {
++              rs->alpha_test_enable = 1;
++              rs->alpha_func = 0x0206u;   /* GEQUAL 0.5 */
++              rs->alpha_ref_raw = half;
++          }
 +      } }
      rs->rt_fp16 = alpha_surface.color_format == RSX_SURFACE_FMT_F_W16Z16Y16X16;
      rs->rt_count = ld_rt_count(alpha_surface.color_target);
      rs->blend_enable = rsx_dsp_reg(&g.rsx, M_BLEND_ENABLE) & 1;
-@@ -1421,6 +2490,14 @@
+@@ -1421,6 +2579,14 @@
      rs->bs_fail      = rsx_dsp_reg(&g.rsx, M_BACK_STENCIL_OP_FAIL);
      rs->bs_zfail     = rsx_dsp_reg(&g.rsx, M_BACK_STENCIL_OP_ZFAIL);
      rs->bs_zpass     = rsx_dsp_reg(&g.rsx, M_BACK_STENCIL_OP_ZPASS);
@@ -61774,7 +62044,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  /* GL stencil-op enums (the NV4097 payload) -> D3D12. Zero (never seeded by
-@@ -1472,6 +2549,9 @@
+@@ -1472,6 +2638,9 @@
      /* Y-negating viewport epilogue mirrors winding; take the front sense
       * straight from the guest value (validated in B1). */
      pd->RasterizerState.FrontCounterClockwise = (rs->front_face == 0x0901);
@@ -61784,7 +62054,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (g.depth) {
          pd->DSVFormat = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
          pd->DepthStencilState.DepthEnable = rs->depth_test ? TRUE : FALSE;
-@@ -1516,6 +2596,42 @@
+@@ -1516,6 +2685,42 @@
      }
  }
  
@@ -61827,7 +62097,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static D3D12_SAMPLER_DESC decode_sampler(const rsx_dsp_texture* t)
  {
      D3D12_SAMPLER_DESC sd = {0};
-@@ -1532,12 +2648,31 @@
+@@ -1532,12 +2737,31 @@
      sd.AddressU = gcm_wrap(t->wrap);
      sd.AddressV = gcm_wrap(t->wrap >> 8);
      sd.AddressW = gcm_wrap(t->wrap >> 16);
@@ -61860,7 +62130,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      return sd;
  }
  /* Cache key of a sampler: exactly the fields decode_sampler reads, so two states share a descriptor only when
-@@ -1553,12 +2688,44 @@
+@@ -1553,12 +2777,44 @@
      const u64 wrap_w  = (t->wrap >> 16) & 0xF;
      const u64 max_lod = (t->control0 >> 7) & 0xFFF;
      const u64 min_lod = (t->control0 >> 19) & 0xFFF;
@@ -61906,7 +62176,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle(u32 idx)
  {
      D3D12_CPU_DESCRIPTOR_HANDLE h;
-@@ -1566,16 +2733,34 @@
+@@ -1566,16 +2822,34 @@
      h.ptr += (size_t)idx * g.rtv_step;
      return h;
  }
@@ -61942,7 +62212,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  static void srv_write_zdepth(u32 slot, ID3D12Resource* tex)
  {
-@@ -1611,23 +2796,127 @@
+@@ -1611,23 +2885,127 @@
      g.dev->lpVtbl->CreateUnorderedAccessView(
          g.dev, tex, NULL, &ud, srv_cpu(slot));
  }
@@ -62073,7 +62343,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      D3D12_GPU_DESCRIPTOR_HANDLE h;
      g.srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(g.srv_heap, &h);
      h.ptr += (u64)base * g.srv_step;
-@@ -1637,19 +2926,22 @@
+@@ -1637,19 +3015,22 @@
      u32 zindex, D3D12_GPU_DESCRIPTOR_HANDLE* out_source,
      D3D12_GPU_DESCRIPTOR_HANDLE* out_destination)
  {
@@ -62099,7 +62369,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
  
      D3D12_GPU_DESCRIPTOR_HANDLE gpu;
-@@ -1668,28 +2960,90 @@
+@@ -1668,28 +3049,90 @@
      h.ptr += (size_t)slot * g.smp_step;
      return h;
  }
@@ -62197,7 +62467,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* The caller preflights capacity before recording render-state commands,
       * because a command-list flush here would discard that state. */
      if (g.smp_ring_used >= SMP_RING_TABLES) {
-@@ -1697,6 +3051,7 @@
+@@ -1697,6 +3140,7 @@
          return invalid;
      }
      const u32 base = g.smp_ring_used++ * SMP_TABLE_SIZE;
@@ -62205,7 +62475,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      memcpy(g.smp_ring_slots[base / SMP_TABLE_SIZE], slots,
             sizeof(g.smp_ring_slots[0]));
      D3D12_CPU_DESCRIPTOR_HANDLE dst;
-@@ -1718,8 +3073,1381 @@
+@@ -1718,8 +3162,1381 @@
  /* ---------------------------------------------------------------------------
   * command list submit/wait (simple synchronous model, like the harness)
   * -----------------------------------------------------------------------*/
@@ -63587,7 +63857,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      const LONGLONG flush_begin = ld_profile_qpc();
      g_ld_profile.total.flush_reason[reason]++;
-@@ -1727,7 +4455,12 @@
+@@ -1727,7 +4544,12 @@
  #else
      (void)reason;
  #endif
@@ -63601,7 +63871,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (FAILED(close_hr)) {
          fprintf(stderr,
                  "[d3d-fail] command-list Close hr=0x%08lX frame=%u\n",
-@@ -1736,8 +4469,10 @@
+@@ -1736,8 +4558,10 @@
          g.ready = 0;
          return;
      }
@@ -63614,7 +63884,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      const u64 v = ++g.fence_value;
      const HRESULT signal_hr =
          g.queue->lpVtbl->Signal(g.queue, g.fence, v);
-@@ -1749,13 +4484,15 @@
+@@ -1749,13 +4573,15 @@
          g.ready = 0;
          return;
      }
@@ -63632,7 +63902,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          if (FAILED(event_hr)) {
              fprintf(stderr,
                      "[d3d-fail] fence SetEventOnCompletion "
-@@ -1765,13 +4502,64 @@
+@@ -1765,13 +4591,64 @@
              g.ready = 0;
              return;
          }
@@ -63698,7 +63968,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ld_drain_info_queue("flush");
      /* Dynamic guest textures can replace a cached D3D resource while an
       * earlier draw in this command list still references the old one.  The
-@@ -1780,9 +4568,15 @@
+@@ -1780,9 +4657,15 @@
      for (u32 i = 0; i < g.n_retired_textures; i++)
          g.retired_textures[i]->lpVtbl->Release(g.retired_textures[i]);
      g.n_retired_textures = 0;
@@ -63714,7 +63984,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      const u64 flush_ticks = (u64)(ld_profile_qpc() - flush_begin);
      g_ld_profile.total.flush_qpc += flush_ticks;
-@@ -1822,6 +4616,23 @@
+@@ -1822,6 +4705,23 @@
          if (lh) { idx |= (y & 1) << shift; y >>= 1; shift++; lh--; }
      }
      return idx;
@@ -63738,7 +64008,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  static u8 remap_comp(const u8 s[4], u32 remap, u32 comp)
  {
-@@ -1903,6 +4714,7 @@
+@@ -1903,6 +4803,7 @@
          break;
      }
      case TEX_FMT_DEPTH24_D8: s[0] = 255; s[1] = s[2] = s[3] = p[0]; break;
@@ -63746,7 +64016,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      default: s[0] = p[0]; s[1] = p[1]; s[2] = p[2]; s[3] = p[3]; break;
      }
      d[0] = remap_comp(s, remap, 1);
-@@ -1912,6 +4724,75 @@
+@@ -1912,6 +4813,75 @@
  }
  
  typedef struct { u32 w, h; const u8* data; u32 row_bytes, rows; } tex_level_t;
@@ -63822,7 +64092,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
  static ID3D12Resource* create_texture_mipped(DXGI_FORMAT fmt, const tex_level_t* lv, u32 n)
  {
-@@ -1921,20 +4802,22 @@
+@@ -1921,20 +4891,22 @@
      rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
      rd.Width = lv[0].w; rd.Height = lv[0].h; rd.DepthOrArraySize = 1;
      rd.MipLevels = (u16)n; rd.Format = fmt; rd.SampleDesc.Count = 1;
@@ -63851,7 +64121,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          src.PlacedFootprint.Offset = start;
          src.PlacedFootprint.Footprint.Format = fmt;
          src.PlacedFootprint.Footprint.Width = lv[m].w;
-@@ -1944,7 +4827,7 @@
+@@ -1944,7 +4916,7 @@
          dst.pResource = tex; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
          dst.SubresourceIndex = m;
          g.list->lpVtbl->CopyTextureRegion(g.list, &dst, 0, 0, 0, &src, NULL);
@@ -63860,7 +64130,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
          g_ld_profile.total.texture_upload_bytes +=
              (u64)pitch * lv[m].rows;
-@@ -1971,8 +4854,8 @@
+@@ -1971,8 +4943,8 @@
      rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
      rd.Width = lv[0].w; rd.Height = lv[0].h; rd.DepthOrArraySize = 6;
      rd.MipLevels = (u16)n_mips; rd.Format = fmt; rd.SampleDesc.Count = 1;
@@ -63871,7 +64141,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
              D3D12_RESOURCE_STATE_COPY_DEST, NULL,
              &IID_ID3D12Resource, (void**)&tex)))
-@@ -1981,17 +4864,22 @@
+@@ -1981,17 +4953,22 @@
          for (u32 mip = 0; mip < n_mips; mip++) {
              const tex_level_t* level = &lv[face * n_mips + mip];
              const u32 pitch = (level->row_bytes + 255) & ~255u;
@@ -63899,7 +64169,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
              src.PlacedFootprint.Offset = start;
              src.PlacedFootprint.Footprint.Format = fmt;
-@@ -2004,7 +4892,7 @@
+@@ -2004,7 +4981,7 @@
              dst.SubresourceIndex = face * n_mips + mip;
              g.list->lpVtbl->CopyTextureRegion(
                  g.list, &dst, 0, 0, 0, &src, NULL);
@@ -63908,7 +64178,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
              g_ld_profile.total.texture_upload_bytes +=
                  (u64)pitch * level->rows;
-@@ -2022,10 +4910,99 @@
+@@ -2022,10 +4999,99 @@
      return tex;
  }
  
@@ -64008,7 +64278,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  static u32 texture_source_span(const rsx_dsp_texture* t)
-@@ -2044,14 +5021,30 @@
+@@ -2044,14 +5110,30 @@
      case TEX_FMT_G8B8: texel_size = 2; break;
      case RSX_TEX_FMT_W16Z16Y16X16_FLOAT: texel_size = 8; break;
      case TEX_FMT_A8R8G8B8:
@@ -64040,7 +64310,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* A pitch-linear (LN) texture cannot carry a mip chain -- the RSX samples
       * only its base level and ignores the mipmap count in SET_TEXTURE_FORMAT.
       * Honouring that count instead walks `off += pitch * mh` through whatever
-@@ -2077,6 +5070,8 @@
+@@ -2077,6 +5159,8 @@
      for (u32 m = 0; m < n_mips; m++) {
          if (block_size)
              span += ((mw + 3) / 4) * block_size * ((mh + 3) / 4);
@@ -64049,7 +64319,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          else {
              const u32 pitch = (m == 0 && linear && t->pitch)
                  ? t->pitch : mw * texel_size;
-@@ -2086,10 +5081,20 @@
+@@ -2086,10 +5170,20 @@
          mw = mw > 1 ? mw >> 1 : 1;
          mh = mh > 1 ? mh >> 1 : 1;
      }
@@ -64070,7 +64340,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  {
      const u32 span = texture_source_span(t);
      const u8* src = span ? guest_ptr(t->location, t->offset, span) : NULL;
-@@ -2125,20 +5130,397 @@
+@@ -2125,20 +5219,397 @@
  
      /* One hash per cached texture per presented frame.  Word-at-a-time FNV is
       * deliberately cheap; this is a mutation detector, not a content ID. */
@@ -64481,7 +64751,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  static ID3D12Resource* decode_guest_texture(const rsx_dsp_texture* t, u32 remap)
-@@ -2146,8 +5528,19 @@
+@@ -2146,8 +5617,19 @@
      const u32 base_fmt = t->format & TEX_FMT_BASE_MASK & ~(u32)TEX_FMT_UNNORM;
      const int linear = (t->format & TEX_FMT_LINEAR) != 0;
      const u32 w = t->width, h = t->height;
@@ -64502,7 +64772,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      u32 n_mips = t->mipmaps ? t->mipmaps : 1;
      if (n_mips > 14) n_mips = 14;
      /* A pitch-linear (LN) texture cannot carry a mip chain -- the RSX samples
-@@ -2172,6 +5565,18 @@
+@@ -2172,6 +5654,18 @@
          const u32 total = texture_source_span(t);
          const u8* src = guest_ptr(t->location, t->offset, total);
          if (!src) return NULL;
@@ -64521,7 +64791,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          if (t->cubemap) {
              n_mips = 1;
              for (u32 d = (w < h ? w : h) / 4; d > 1; d >>= 1)
-@@ -2201,9 +5606,19 @@
+@@ -2201,9 +5695,19 @@
              return create_texture_cube(dxgi, cube_levels, n_mips);
          }
          tex_level_t levels[14];
@@ -64542,7 +64812,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              levels[n].w = (mw + 3) & ~3u;
              levels[n].h = (mh + 3) & ~3u;
              levels[n].data = src + off;
-@@ -2215,7 +5630,14 @@
+@@ -2215,7 +5719,14 @@
              mw = mw > 1 ? mw >> 1 : 1;
              mh = mh > 1 ? mh >> 1 : 1;
          }
@@ -64558,7 +64828,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      }
  
      u32 texel_size;
-@@ -2226,6 +5648,7 @@
+@@ -2226,6 +5737,7 @@
      case TEX_FMT_R5G6B5:
      case TEX_FMT_G8B8: texel_size = 2; break;
      case TEX_FMT_A8R8G8B8:
@@ -64566,7 +64836,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      case TEX_FMT_DEPTH24_D8: texel_size = 4; break;
      case RSX_TEX_FMT_W16Z16Y16X16_FLOAT: texel_size = 8; break;
      default: return NULL;
-@@ -2243,6 +5666,7 @@
+@@ -2243,6 +5755,7 @@
          }
          if (n_mips > available_mips) n_mips = available_mips;
          const u32 face_span = span / 6;
@@ -64574,7 +64844,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          u8* rgba[6 * 14] = {0};
          tex_level_t cube_levels[6 * 14];
          u32 level = 0;
-@@ -2252,33 +5676,43 @@
+@@ -2252,33 +5765,43 @@
              for (u32 mip = 0; mip < n_mips; mip++) {
                  const u32 pitch = (mip == 0 && linear && t->pitch)
                      ? t->pitch : mw * texel_size;
@@ -64626,7 +64896,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  if (mw == 1 && mh == 1) break;
                  mw = mw > 1 ? mw >> 1 : 1;
                  mh = mh > 1 ? mh >> 1 : 1;
-@@ -2286,12 +5720,15 @@
+@@ -2286,12 +5809,15 @@
          }
          ID3D12Resource* resource = (!oom && level == 6 * n_mips)
              ? create_texture_cube(
@@ -64643,7 +64913,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      u8* rgba[14] = {0};
      tex_level_t levels[14];
      u32 mw = w, mh = h, off = 0, n = 0;
-@@ -2299,9 +5736,13 @@
+@@ -2299,9 +5825,13 @@
      for (u32 m = 0; m < n_mips; m++) {
          const u32 pitch = (m == 0 && linear && t->pitch)
              ? t->pitch : mw * texel_size;
@@ -64659,7 +64929,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          const u8* level_src = src + off;
          /* LD_PLANE_DUMP=1: write the first few big single-channel (B8) planes
           * straight out as PGM, exactly as the guest laid them down. Settles
-@@ -2322,13 +5763,19 @@
+@@ -2322,13 +5852,19 @@
                }
                pdn++;
            } }
@@ -64682,7 +64952,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              }
          /* LD_TEXRGBA_DUMP=1: the DECODED level-0 RGBA, with a non-black count
           * and the remap that produced it.
-@@ -2375,16 +5822,16 @@
+@@ -2375,16 +5911,16 @@
          levels[n].w = mw;
          levels[n].h = mh;
          levels[n].data = rgba[n];
@@ -64702,7 +64972,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (u32 m = 0; m < n; m++) free(rgba[m]);
      return resource;
  }
-@@ -2396,7 +5843,15 @@
+@@ -2396,7 +5932,15 @@
      const LONGLONG begin = ld_profile_qpc();
      g_ld_profile.total.texture_decode_calls++;
  #endif
@@ -64718,7 +64988,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      g_ld_profile.total.texture_decode_qpc +=
          (u64)(ld_profile_qpc() - begin);
-@@ -2410,7 +5865,32 @@
+@@ -2410,7 +5954,32 @@
      const int compressed = base_fmt == TEX_FMT_DXT1 ||
                             base_fmt == TEX_FMT_DXT23 ||
                             base_fmt == TEX_FMT_DXT45;
@@ -64752,7 +65022,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          static const u32 sel2d3d[4] = { 3, 0, 1, 2 };
          static const u32 out2comp[4] = { 1, 2, 3, 0 };
          u32 mapping[4];
-@@ -2422,6 +5902,31 @@
+@@ -2422,6 +5991,31 @@
          }
          D3D12_SHADER_RESOURCE_VIEW_DESC desc = {0};
          desc.Format = !compressed ? DXGI_FORMAT_R8G8B8A8_UNORM
@@ -64784,7 +65054,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                      : base_fmt == TEX_FMT_DXT1 ? DXGI_FORMAT_BC1_UNORM
                      : base_fmt == TEX_FMT_DXT23 ? DXGI_FORMAT_BC2_UNORM
                                                  : DXGI_FORMAT_BC3_UNORM;
-@@ -2460,9 +5965,384 @@
+@@ -2460,9 +6054,384 @@
      }
  }
  
@@ -65169,7 +65439,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static u32 texture_srv_slot(const rsx_dsp_texture* t)
  {
      const u32 remap = t->remap & 0xFFFF;
-@@ -2470,15 +6350,38 @@
+@@ -2470,15 +6439,38 @@
      if (refresh_enabled < 0)
          refresh_enabled = getenv("RSX_NO_TEX_REFRESH") ? 0 : 1;
  
@@ -65211,7 +65481,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              int readable = 0;
              const u64 hash = texture_content_hash(t, &readable);
              /* LD_TEX_RACE=1: hash the SAME source twice, back to back. The two
-@@ -2526,10 +6429,18 @@
+@@ -2526,10 +6518,18 @@
                                t->pitch);
                } }
              entry->last_hash_frame = g_ld_frames;
@@ -65232,7 +65502,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                      ID3D12Resource* old = entry->tex;
                      entry->tex = replacement;
                      entry->content_hash = hash;
-@@ -2546,6 +6457,7 @@
+@@ -2546,6 +6546,7 @@
                  }
              }
          }
@@ -65240,7 +65510,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          entry->last_use_serial = ++g_ld_texture_use_serial;
          return entry->tex ? SRV_TEXTURE_BASE + i : SRV_WHITE;
      }
-@@ -2591,31 +6503,40 @@
+@@ -2591,31 +6592,40 @@
      replacement.pitch = t->pitch;
      replacement.remap = remap;
      replacement.cubemap = t->cubemap;
@@ -65285,7 +65555,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      }
      return replacement.tex ? SRV_TEXTURE_BASE + index : SRV_WHITE;
  }
-@@ -2838,8 +6759,165 @@
+@@ -2838,8 +6848,165 @@
  /* fp constants are stored as raw bits; the shader reads them as floats. */
  static float ld_c2f(u32 bits) { float f; memcpy(&f, &bits, sizeof f); return f; }
  
@@ -65453,7 +65723,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  {
      if (!want_w) want_w = g.width;
      if (!want_h) want_h = g.height;
-@@ -2865,11 +6943,11 @@
+@@ -2865,11 +7032,11 @@
       * aliasing, the fix is one surface plus a copy on redeclare -- not going
       * back to destroying content. */
      u32 slot = MAX_SURFACES;
@@ -65470,7 +65740,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* Never destroy a usable render target because a malformed live command
       * briefly decoded a guest pointer as clip dimensions.  The known-good
       * orphanage stream never exceeds 1280x1024; D3D12 rejects the observed
-@@ -2886,31 +6964,45 @@
+@@ -2886,31 +7053,45 @@
                      slot < MAX_SURFACES ? "existing" : "none");
          return slot < MAX_SURFACES ? slot : LD_INVALID_SURFACE;
      }
@@ -65529,7 +65799,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          g.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
          D3D12_RESOURCE_STATE_RENDER_TARGET, &cv,
          &IID_ID3D12Resource, (void**)&replacement);
-@@ -2925,8 +7017,9 @@
+@@ -2925,8 +7106,9 @@
                      (unsigned long)create_hr, (unsigned long)removed,
                      slot, g.n_surfaces);
          }
@@ -65541,7 +65811,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      }
      /* Draws already recorded in the open command list can still reference
       * the old render target.  Release it only after ld_flush fences that list,
-@@ -2939,19 +7032,74 @@
+@@ -2939,19 +7121,74 @@
      }
      for (u32 j = 0; j < LD_SWIN_PER; j++)   /* windows are sized and typed for the old resource */
          if (s->swin[j].tex) { retire_texture(s->swin[j].tex); s->swin[j].tex = NULL; }
@@ -65618,7 +65888,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  /* A texture smaller than the colour surface it aliases reads the surface's memory texel for
-@@ -2984,7 +7132,7 @@
+@@ -2984,7 +7221,7 @@
      switch (format & TEX_FMT_BASE_MASK) {
      case RSX_TEX_FMT_B8: return 1u;
      case RSX_TEX_FMT_A1R5G5B5: case RSX_TEX_FMT_A4R4G4B4: case RSX_TEX_FMT_R5G6B5: case RSX_TEX_FMT_G8B8: return 2u;
@@ -65627,7 +65897,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          return 4u;
      case RSX_TEX_FMT_W16Z16Y16X16_FLOAT: return 8u;
      case RSX_TEX_FMT_W32Z32Y32X32_FLOAT: return 16u;
-@@ -2992,12 +7140,26 @@
+@@ -2992,12 +7229,26 @@
      }
  }
  static u64 g_ld_swin_copies;
@@ -65656,7 +65926,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (w > s->w || h > s->h) return -1;
      const u32 sb = s->fmt == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u : 4u;   /* the surface formats live-draw creates */
      const u32 tb = ld_tex_texel_bytes(t->format);
-@@ -3012,11 +7174,32 @@
+@@ -3012,11 +7263,32 @@
          }
          return -1;
      }
@@ -65690,7 +65960,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          k = 0;
          for (u32 j = 1; j < LD_SWIN_PER; j++)
              if (!s->swin[j].tex || (s->swin[k].tex && s->swin[j].used < s->swin[k].used)) k = j;
-@@ -3024,12 +7207,13 @@
+@@ -3024,12 +7296,13 @@
          s->swin[k].tex = NULL;
          D3D12_RESOURCE_DESC rd;
          s->tex->lpVtbl->GetDesc(s->tex, &rd);              /* the surface's format and sample count */
@@ -65706,7 +65976,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL, &IID_ID3D12Resource, (void**)&wt))) {
              static u32 n_fail;
              if (n_fail++ < 8)
-@@ -3037,7 +7221,7 @@
+@@ -3037,7 +7310,7 @@
                          w, h);
              return -1;
          }
@@ -65715,7 +65985,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          s->swin[k].wgen = s->swin_wgen - 1u;
          srv_write(SRV_SURF_WIN_BASE + si * LD_SWIN_PER + k, wt);
          static u32 n_log;
-@@ -3045,6 +7229,7 @@
+@@ -3045,6 +7318,7 @@
              fprintf(stderr, "[swin] %u:0x%X surface %ux%u pitch=%u -> window %ux%u (slot %u.%u)\n",
                      s->location, s->offset, s->w, s->h, s->pitch, w, h, si, k);
      }
@@ -65723,7 +65993,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (dbg) {
          static u32 n_hit;
          if (n_hit++ < 24)
-@@ -3069,8 +7254,19 @@
+@@ -3069,8 +7343,19 @@
          D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
          dst.pResource = s->swin[k].tex; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
          src.pResource = s->tex;         src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -65744,7 +66014,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
          b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
          b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-@@ -3083,6 +7279,68 @@
+@@ -3083,6 +7368,68 @@
      return (int)(SRV_SURF_WIN_BASE + si * LD_SWIN_PER + k);
  }
  
@@ -65813,7 +66083,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  /* A draw that samples its own render target. RSX reads and writes the same
   * surface in one pass (GH3's post pass reads the scene at 0x200000 while
   * drawing into 0x200000); D3D12 cannot, and the lookup used to fall back to
-@@ -3092,6 +7350,7 @@
+@@ -3092,6 +7439,7 @@
  static u32 surface_feedback_srv(u32 slot)
  {
      surface_t* s = &g.surfaces[slot];
@@ -65821,7 +66091,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!s->tex) return SRV_WHITE;
      D3D12_RESOURCE_BARRIER b[2] = {0};
      for (int k = 0; k < 2; k++) {
-@@ -3099,13 +7358,15 @@
+@@ -3099,13 +7447,15 @@
          b[k].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
      }
      int fresh = 0;
@@ -65838,7 +66108,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  g.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
                  D3D12_RESOURCE_STATE_COPY_DEST, NULL,
                  &IID_ID3D12Resource, (void**)&s->fb_tex))) {
-@@ -3122,7 +7383,17 @@
+@@ -3122,7 +7472,17 @@
      b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
      b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
      g.list->lpVtbl->ResourceBarrier(g.list, fresh ? 1 : 2, b);
@@ -65856,7 +66126,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
      b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
      b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-@@ -3131,18 +7402,176 @@
+@@ -3131,18 +7491,176 @@
      return SRV_FEEDBACK_BASE + slot;
  }
  
@@ -66040,7 +66310,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  /* NV3089 scaled-image blit whose SOURCE is a live surface: the pixels exist
-@@ -3299,19 +7728,19 @@
+@@ -3299,19 +7817,19 @@
      b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
      g.list->lpVtbl->ResourceBarrier(g.list, 1, &b);
      const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(LD_SWAP_BUFFERS + di);
@@ -66067,7 +66337,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      g.list->lpVtbl->DrawInstanced(g.list, 3, 1, 0, 0);
      b.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
      b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-@@ -3412,7 +7841,292 @@
+@@ -3412,7 +7930,292 @@
      return pso;
  }
  
@@ -66361,7 +66631,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
   * destination surface rect (dx,dy,dw,dh). Returns 1 when recorded. */
  static int ld_scaled_blit(u32 si, float sx, float sy, float sw, float sh,
                            u32 di, u32 dx, u32 dy, u32 dw, u32 dh)
-@@ -3420,6 +8134,8 @@
+@@ -3420,6 +8223,8 @@
      surface_t* s = &g.surfaces[si];
      surface_t* d = &g.surfaces[di];
      if (!s->tex || !d->tex || !s->w || !s->h || !dw || !dh) return 0;
@@ -66370,7 +66640,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ID3D12PipelineState* pso = ld_scaled_blit_pso(d->fmt);
      if (!pso) return 0;
      u32 slots[SRV_TABLE_SIZE];
-@@ -3437,20 +8153,20 @@
+@@ -3437,20 +8242,20 @@
      g.list->lpVtbl->ResourceBarrier(g.list, 1, &b);
  
      D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(LD_SWAP_BUFFERS + di);
@@ -66398,7 +66668,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      g.list->lpVtbl->DrawInstanced(g.list, 3, 1, 0, 0);
  
      b.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-@@ -3484,6 +8200,7 @@
+@@ -3484,6 +8289,7 @@
          si = (int)i; gx = (d % src_pitch) / 4u; gy = d / src_pitch;
      }
      if (si < 0) return 0;
@@ -66406,7 +66676,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* Destination: the display buffer this tile writes into. */
      int bi = -1;
      for (u32 b = 0; b < 8; b++) {
-@@ -3498,6 +8215,7 @@
+@@ -3498,6 +8304,7 @@
      const u32 slot = surface_get(db->location, db->offset, db->width, db->height, g.surfaces[si].fmt);
      if (slot == LD_INVALID_SURFACE || (int)slot == si) return 0;
      surface_t* dst = &g.surfaces[slot];
@@ -66414,7 +66684,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (scaled) {
          /* Source extent in the blit's source units, which match host pixels
           * for a surface the host renders at its guest size. */
-@@ -3519,6 +8237,11 @@
+@@ -3519,6 +8326,11 @@
      if (sx + w * k > g.surfaces[si].w) w = (g.surfaces[si].w - sx) / k;
      if (sy + h * k > g.surfaces[si].h) h = (g.surfaces[si].h - sy) / k;
      if (!w || !h) return 0;
@@ -66426,7 +66696,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (k > 1) {
          if (!ld_downsample((u32)si, sx, sy, k, slot, dx, dy, w, h)) return 0;
          ld_surface_note_write(slot, LD_SURFACE_WRITE_COPY);
-@@ -3539,6 +8262,7 @@
+@@ -3539,6 +8351,7 @@
      dl.pResource = dst->tex; dl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
      D3D12_BOX box = { sx, sy, 0, sx + w, sy + h, 1 };
      g.list->lpVtbl->CopyTextureRegion(g.list, &dl, dx, dy, 0, &sl, &box);
@@ -66434,7 +66704,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (int q = 0; q < 2; q++) {
          b[q].Transition.StateBefore = b[q].Transition.StateAfter;
          b[q].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-@@ -3566,6 +8290,7 @@
+@@ -3566,6 +8379,7 @@
                      fprintf(stderr, "[live-draw] display buffer %u resolves from surface %u (0x%X)\n",
                              b, i, s->offset);
                  d->resolve_src = (int)i + 1;
@@ -66442,7 +66712,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  return;
              }
          }
-@@ -3589,6 +8314,9 @@
+@@ -3589,6 +8403,9 @@
      }
      if (di == si) return -4;
      if (g.surfaces[di].fmt != g.surfaces[si].fmt) return -5;
@@ -66452,7 +66722,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ID3D12Resource* src = g.surfaces[si].tex;
      ID3D12Resource* dst = g.surfaces[di].tex;
      D3D12_RESOURCE_BARRIER b[2] = {0};
-@@ -3605,6 +8333,7 @@
+@@ -3605,6 +8422,7 @@
      d.pResource = dst; d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
      D3D12_BOX box = { sx, sy, 0, sx + w, sy + h, 1 };
      g.list->lpVtbl->CopyTextureRegion(g.list, &d, dx, dy, 0, &s, &box);
@@ -66460,7 +66730,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (int k = 0; k < 2; k++) {
          b[k].Transition.StateBefore = b[k].Transition.StateAfter;
          b[k].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-@@ -3618,12 +8347,27 @@
+@@ -3618,12 +8436,27 @@
  {
      rsx_dsp_surface sf;
      rsx_dsp_get_surface(&g.rsx, &sf);
@@ -66491,7 +66761,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      return slot;
  }
  
-@@ -3670,15 +8414,15 @@
+@@ -3670,15 +8503,15 @@
      hp.Type = D3D12_HEAP_TYPE_DEFAULT;
      D3D12_RESOURCE_DESC rd = {0};
      rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -66510,7 +66780,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, NULL,
              &IID_ID3D12Resource, (void**)&snap))) {
-@@ -3702,8 +8446,412 @@
+@@ -3702,8 +8535,412 @@
      z->snapshot_valid = 0;
  }
  
@@ -66925,7 +67195,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  {
      if (!honor_zeta_track()) return 0;
      /* The DSV must cover the complete live framebuffer/viewport it is bound
-@@ -3713,19 +8861,67 @@
+@@ -3713,19 +8950,67 @@
       * backing remains a separate SRV concern. */
      u32 want_w = rt_w > g.width ? rt_w : g.width;
      u32 want_h = rt_h > g.height ? rt_h : g.height;
@@ -66996,7 +67266,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          if (g.n_zdepths >= MAX_SURFACES) {
              fprintf(stderr, "[zetatrack] live cache full; shared fallback\n");
              return 0;
-@@ -3750,14 +8946,44 @@
+@@ -3750,14 +9035,44 @@
              retire_texture(old->snapshot);
              old->snapshot = NULL;
          }
@@ -67043,7 +67313,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      rd.DepthOrArraySize = 1;
      rd.MipLevels = 1;
      rd.Format = DXGI_FORMAT_R32G8X24_TYPELESS;
-@@ -3769,7 +8995,7 @@
+@@ -3769,7 +9084,7 @@
      cv.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
      cv.DepthStencil.Depth = 1.0f;
      zdepth_t* z = &g.zdepths[slot];
@@ -67052,7 +67322,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &rd,
              D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv,
              &IID_ID3D12Resource, (void**)&z->tex);
-@@ -3784,17 +9010,25 @@
+@@ -3784,17 +9099,25 @@
      z->offset = offset;
      z->w = want_w;
      z->h = want_h;
@@ -67082,7 +67352,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      /* D3D12 forbids a partial CopyTextureRegion from a depth/stencil
       * resource.  Keep the replay-proven logical dimensions and resolve the
-@@ -3802,14 +9036,14 @@
+@@ -3802,14 +9125,14 @@
       * not a depth-resource copy operation. */
      D3D12_RESOURCE_DESC snapshot_rd = {0};
      snapshot_rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -67100,7 +67370,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &snapshot_rd,
              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, NULL,
              &IID_ID3D12Resource, (void**)&z->snapshot);
-@@ -3836,8 +9070,153 @@
+@@ -3836,8 +9159,153 @@
              "clip=%ux%u canvas=%ux%u\n",
              slot, location, offset, want_w, want_h,
              rt_w, rt_h, g.width, g.height);
@@ -67254,7 +67524,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  /* Preserve the last completed depth-writing pass before the guest clears or
-@@ -3852,7 +9231,7 @@
+@@ -3852,7 +9320,7 @@
      if (!z->snapshot || !g.depth_snapshot_rootsig ||
          !g.depth_snapshot_pso)
          return 0;
@@ -67263,7 +67533,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      D3D12_GPU_DESCRIPTOR_HANDLE source_table, destination_table;
      if (!depth_snapshot_descriptors(
-@@ -3886,8 +9265,8 @@
+@@ -3886,8 +9354,8 @@
      g.list->lpVtbl->ResourceBarrier(g.list, nbar, bars);
  
      ID3D12DescriptorHeap* heaps[] = {g.srv_heap, g.smp_heap};
@@ -67274,7 +67544,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      g.list->lpVtbl->SetComputeRootSignature(
          g.list, g.depth_snapshot_rootsig);
      g.list->lpVtbl->SetComputeRootDescriptorTable(
-@@ -3895,8 +9274,9 @@
+@@ -3895,8 +9363,9 @@
      g.list->lpVtbl->SetComputeRootDescriptorTable(
          g.list, 1, destination_table);
      g.list->lpVtbl->Dispatch(
@@ -67286,7 +67556,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      D3D12_RESOURCE_BARRIER uav_done = {0};
      uav_done.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-@@ -3926,6 +9306,141 @@
+@@ -3926,6 +9395,141 @@
      return 1;
  }
  
@@ -67428,7 +67698,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  /* ---------------------------------------------------------------------------
   * PSO cache (VP+FP+render-state keyed)
   * -----------------------------------------------------------------------*/
-@@ -3939,11 +9454,7 @@
+@@ -3939,11 +9543,7 @@
  static int sampler_table_needs_flush(const u32 slots[SMP_TABLE_SIZE])
  {
      if (g.smp_ring_used < SMP_RING_TABLES) return 0;
@@ -67441,7 +67711,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  static u32 shader_disk_cache_stage_index(u32 stage)
-@@ -3968,6 +9479,11 @@
+@@ -3968,6 +9568,11 @@
              (unsigned long long)g_ld_shader_disk_rejects);
  }
  
@@ -67453,7 +67723,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static int shader_disk_cache_prepare(void)
  {
      if (g_ld_shader_disk_ready >= 0)
-@@ -4006,6 +9522,15 @@
+@@ -4006,6 +9611,15 @@
      g_ld_shader_disk_ready = 1;
      fprintf(stderr, "[shader-disk-cache] enabled dir='%s' version=%u\n",
              g_ld_shader_disk_dir, SHADER_DISK_CACHE_VERSION);
@@ -67469,7 +67739,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      return 1;
  }
  
-@@ -4021,11 +9546,270 @@
+@@ -4021,11 +9635,270 @@
      return length > 0 && length < MAX_PATH;
  }
  
@@ -67740,7 +68010,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!shader_disk_cache_path(path, stage, hash, source_length))
          return NULL;
  
-@@ -4076,6 +9860,62 @@
+@@ -4076,6 +9949,62 @@
      return blob;
  }
  
@@ -67803,7 +68073,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static void shader_disk_cache_store(
      u32 stage, const char* source, u32 source_length, u64 hash,
      ID3DBlob* blob)
-@@ -4104,25 +9944,30 @@
+@@ -4104,25 +10033,30 @@
      header.blob_length = (u32)blob_length;
      header.source_hash = hash;
  
@@ -67852,7 +68122,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  
  static u64 ld_hash_structural_render_state(
-@@ -4163,6 +10008,10 @@
+@@ -4163,6 +10097,10 @@
      LD_HASH_RENDER_FIELD(bs_fail);
      LD_HASH_RENDER_FIELD(bs_zfail);
      LD_HASH_RENDER_FIELD(bs_zpass);
@@ -67863,7 +68133,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #undef LD_HASH_RENDER_FIELD
      return hash;
  }
-@@ -4403,6 +10252,1226 @@
+@@ -4403,6 +10341,1226 @@
      return mask;
  }
  
@@ -69090,7 +69360,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static ID3D12PipelineState* build_pso(
      const char* vs_hlsl, const char* ps_hlsl, const render_state_t* rs,
      const rsx_vertex_layout_plan* masked_layout, int packed_offsets)
-@@ -4416,6 +11485,15 @@
+@@ -4416,6 +11574,15 @@
          vs_hlsl, vs_length, 1469598103934665603ull);
      const u64 ps_hash = fnv1a(
          ps_hlsl, ps_length, 1469598103934665603ull);
@@ -69106,7 +69376,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      ld_profile_note_hlsl(
          vs_hlsl, g_ld_profile.vs_hashes, &g_ld_profile.n_vs_hashes,
-@@ -4548,41 +11626,19 @@
+@@ -4548,41 +11715,19 @@
          err = NULL;
      }
      D3D12_INPUT_ELEMENT_DESC il[16];
@@ -69154,7 +69424,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      g_ld_profile.total.create_pso_qpc +=
          (u64)(ld_profile_qpc() - create_begin);
-@@ -4601,9 +11657,81 @@
+@@ -4601,9 +11746,81 @@
              ld_dump_dred("CreateGraphicsPipelineState", hr);
      }
      vs->lpVtbl->Release(vs); ps->lpVtbl->Release(ps);
@@ -69236,7 +69506,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static int ld_current_vertex_layout(rsx_vertex_layout_plan* layout)
  {
      const u32 start = rsx_dsp_vp_start(&g.rsx);
-@@ -4612,6 +11740,19 @@
+@@ -4612,6 +11829,19 @@
          return 0;
      }
      const u8* vp_uc = (const u8*)(g.rsx.vp + start * 4);
@@ -69256,7 +69526,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      const u32 vp_instrs = rsx_vp_program_size_instrs(
          vp_uc, (RSX_DSP_VP_INSTR - start) * 16);
      rsx_vp_input_analysis analysis = {0xFFFFu, 0};
-@@ -4620,6 +11761,21 @@
+@@ -4620,6 +11850,21 @@
              vp_uc, vp_instrs * 16, &analysis) != (int)vp_instrs ||
          !analysis.exact)
          analysis.input_mask = 0xFFFFu;
@@ -69278,7 +69548,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ld_layout_plan_get(analysis.input_mask, layout);
      return vp_instrs != 0;
  }
-@@ -4641,21 +11797,533 @@
+@@ -4641,21 +11886,533 @@
  #define LD_PSO_BAIL(reason) \
      do { static int _said_ = 0; ld_pso_bail(&_said_, (reason)); } while (0)
  
@@ -69815,7 +70085,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!fp_size) {
          /* No END-bit instruction in 64 KB: the bytes at (location, offset) are
           * not a fragment program. Almost always the LOCATION is wrong, not the
-@@ -4708,15 +12376,102 @@
+@@ -4708,15 +12465,102 @@
      static int ctrl_auto = -1;
      if (ctrl_auto < 0) ctrl_auto = getenv("RSX_FP_CTRL_AUTO") ? 1 : 0;
      const u32 fp_ctrl = ctrl_auto ? RSX_FP_CTRL_AUTO : rsx_dsp_shader_control(&g.rsx);
@@ -69922,7 +70192,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (txl_mask && !(txl_mask & vtex_mask)) {
          g_ld_vtex_missing_for_txl++;
          static u32 warned = 0;
-@@ -4744,33 +12499,57 @@
+@@ -4744,33 +12588,58 @@
  
      render_state_t rs;
      decode_render_state(&rs);
@@ -69930,6 +70200,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 -            fp_uc, fp_size, &g.fp_constants) < 0) {
 -        LD_PSO_BAIL("fragment program constant collection failed");
 -        return NULL;
++    if (rsx_dsp_reg(&g.rsx, 0x1D7C) & 0x10u) ld_a2c_note(&wpos_surface, &rs, g_rs_draw);   /* [a2c] */
 +    /* [mv] A scene draw that is to write its motion vector: one more target, which makes it another
 +     * pipeline (rt_count is in the key) with the variant of both shaders. Never with LD_MV unset. */
 +    const int mv_want = s_mv.live &&
@@ -69995,7 +70266,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* Texel-addressed (RSX_TEX_FMT_UNNORM) units need their coordinates divided
       * by the texture size in the shader -- D3D12 has no unnormalised addressing
       * mode. The divisor is baked into the HLSL, so the sizes are part of the
-@@ -4778,12 +12557,16 @@
+@@ -4778,12 +12647,16 @@
      u32 unnorm_mask = 0;
      u32 unnorm_dim[16][3] = {{0}};
      for (u32 uu = 0; uu < 16; uu++) {
@@ -70015,7 +70286,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          /* A depth texture bound to a zeta's snapshot reads that host
           * resource, which is as large as the largest pass that used the zeta
           * (bounded by the zeta), not as large as the texture. Texel
-@@ -4791,11 +12574,14 @@
+@@ -4791,11 +12664,14 @@
           * smaller than the zeta then reads its top-left corner, as it does in
           * VRAM, instead of a stretched copy of the whole depth buffer. */
          if ((ut.format & TEX_FMT_BASE_MASK & ~(u32)TEX_FMT_UNNORM) ==
@@ -70031,7 +70302,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  /* Only when the bind will take the snapshot (it has, or
                   * will copy, a depth-writing pass); a zeta that was only
                   * cleared is read from guest memory at texture size. */
-@@ -4809,6 +12595,68 @@
+@@ -4809,6 +12685,68 @@
              }
          }
      }
@@ -70100,7 +70371,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      key = fnv1a(&unnorm_mask, sizeof(unnorm_mask), key);
      if (unnorm_mask) key = fnv1a(unnorm_dim, sizeof(unnorm_dim), key);
      if (masked_layout) {
-@@ -4828,21 +12676,26 @@
+@@ -4828,21 +12766,26 @@
          key = ld_hash_structural_render_state(&rs, key);
      else
          key = fnv1a(&rs, sizeof(rs), key);
@@ -70129,7 +70400,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      g_ld_current_pso.vtex_mask = vtex_mask;
      g_ld_current_pso.txl_mask = txl_mask;
      g_ld_current_pso.input_mask =
-@@ -4856,21 +12709,36 @@
+@@ -4856,21 +12799,36 @@
  #if defined(YZ_PERF_PROFILE)
      g_ld_profile.total.pso_lookups++;
  #endif
@@ -70170,7 +70441,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
          g_ld_profile.total.pso_full++;
  #endif
-@@ -4895,11 +12763,23 @@
+@@ -4895,11 +12853,23 @@
      u32 decompiled_constant_count = 0;
      int fi;
      if (ld_fp_constants_buffered()) {
@@ -70196,7 +70467,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              fi = -1;
          if (fi > 0 && rs.alpha_test_enable &&
              rsx_fp_apply_alpha_test_buffered(
-@@ -4907,7 +12787,7 @@
+@@ -4907,7 +12877,7 @@
              fi = -1;
          if (fi > 0) {
              const int np = rsx_fp_apply_unnorm_scale(
@@ -70205,7 +70476,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              { static int n = 0;
                if (PS3_LOG_FIRST(n, 8))
                    fprintf(stderr, "[unnorm] mask=0x%X cube=0x%X dim0=%ux%u"
-@@ -4934,6 +12814,139 @@
+@@ -4934,6 +12904,139 @@
      g_ld_profile.total.decompile_qpc +=
          (u64)(ld_profile_qpc() - decompile_begin);
  #endif
@@ -70345,7 +70616,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* LD_FORCE_GREEN=1: make every fragment program return solid green.
       *
       * The same trick as LD_CLEAR_TEST, applied one stage later. Clears are
-@@ -4982,18 +12995,39 @@
+@@ -4982,18 +13085,45 @@
        if (hd == (const char*)-1) hd = getenv("LD_HLSL_DUMP");
        if (hd) {
          char fn[MAX_PATH]; FILE* f;
@@ -70371,6 +70642,12 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +                   vp_uc, vp_instrs, rsx_dsp_vp_start(&g.rsx), vp_branch_bits, vtex_mask, masked_layout);
          pso = build_pso(
              vs_hlsl, ps_hlsl, &rs, masked_layout, packed_payload);
++        if (RSX_FP_ALPHA_IS_A2C(rs.alpha_func) && ++s_a2c_pipes && (s_a2c_pipes <= 4u || !(s_a2c_pipes & (s_a2c_pipes - 1u))))
++            fprintf(stderr, "[a2c] pipeline %016llX with alpha-to-coverage %s %ux%u%s (%u so far)%s%s\n", (unsigned long long)key,
++                    RSX_FP_ALPHA_A2C_IS_HOST(rs.alpha_func) ? "by host pixel," : "over a sample grid of",
++                    RSX_FP_ALPHA_A2C_SX(rs.alpha_func), RSX_FP_ALPHA_A2C_SY(rs.alpha_func),
++                    RSX_FP_ALPHA_A2C_CMP(rs.alpha_func) != 7u ? " after the game's own alpha test" : "", s_a2c_pipes,
++                    strstr(ps_hlsl, "_rsx_a2c_i") ? "" : ": its text took the plain test at 0.5", pso ? "" : " (not made)");   /* [a2c] */
 +        s_si_in.valid = 0;
 +        g_hx_pso += hx_now() - hx0; g_hx_pso_n++;
 +    }
@@ -70387,7 +70664,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      return pso;
  }
  
-@@ -5010,11 +13044,13 @@
+@@ -5010,11 +13140,13 @@
       * constants so fp_alpha retains a valid 16-byte slot. */
      const u32 value_slots =
          g.fp_constants.count ? g.fp_constants.count : 1u;
@@ -70403,7 +70680,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          &offset, &allocation_bytes);
      if (plan < 0) {
  #if defined(YZ_PERF_PROFILE)
-@@ -5028,7 +13064,7 @@
+@@ -5028,7 +13160,7 @@
              return 0;
          g.ps_cb_used = 0;
          plan = rsx_fp_constant_ring_plan(
@@ -70412,7 +70689,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              &offset, &allocation_bytes);
          if (plan != 1) {
  #if defined(YZ_PERF_PROFILE)
-@@ -5050,7 +13086,33 @@
+@@ -5050,7 +13182,33 @@
      memcpy(
          destination + value_slots * 16u,
          &g.fp_alpha_ref, sizeof(g.fp_alpha_ref));
@@ -70446,7 +70723,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      g_ld_profile.total.ps_constant_allocations++;
      g_ld_profile.total.ps_constant_upload_bytes += data_bytes;
-@@ -5077,6 +13139,9 @@
+@@ -5077,6 +13235,9 @@
       * index order, which is what makes the offsets derivable at all (an
       * inline stream carries no per-array offset registers). */
      const u8* inl; u32 inl_bytes, inl_stride; u32 inl_off[16];
@@ -70456,7 +70733,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      batch_t arr[256]; u32 n_arr;
      batch_t idx[256]; u32 n_idx;
      u32     n_packets;
-@@ -5108,6 +13173,7 @@
+@@ -5108,6 +13269,7 @@
      dc.n_cuts = 0;
      dc.fetch_ok = 1;
      dc.inl = NULL; dc.inl_bytes = dc.inl_stride = 0;
@@ -70464,7 +70741,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  }
  static void push_vert(const vtx_t* v)
  {
-@@ -5332,9 +13398,1298 @@
+@@ -5332,9 +13494,1298 @@
          }
  }
  
@@ -71763,7 +72040,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (u32 batch = 0; batch < dc.n_arr && dc.fetch_ok; batch++)
          for (u32 i = 0; i < dc.arr[batch].count && dc.fetch_ok; i++)
              push_compact_ref(dc.arr[batch].first + i, 0);
-@@ -5365,7 +14720,33 @@
+@@ -5365,7 +14816,33 @@
                  contiguous = guest_ptr(
                      index_array.location, (u32)start64, (u32)bytes64);
              }
@@ -71797,7 +72074,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                  const u32 source_offset =
                      index_array.offset + (first + i) * element_size;
                  const u8* source = contiguous
-@@ -5397,30 +14778,75 @@
+@@ -5397,30 +14874,75 @@
  
      if (!dc.fetch_ok)
          return;
@@ -71881,7 +72158,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              return;
          }
          for (u32 i = 0; i < dc.n_refs; i++) {
-@@ -5462,6 +14888,32 @@
+@@ -5462,6 +14984,32 @@
      dc.n_verts = dc.n_refs;
  }
  
@@ -71914,7 +72191,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static const float* dc_vertex_attr(
      u32 vertex, u32 attr, float fallback[4])
  {
-@@ -5484,6 +14936,8 @@
+@@ -5484,6 +15032,8 @@
  static const float* dc_vertex_attr_canonical(
      u32 vertex, u32 attr, float fallback[4])
  {
@@ -71923,7 +72200,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!ld_vertex_compact_payload())
          return dc.verts[vertex].a[attr];
      const s8 slot = dc.layout.slot_by_attr[attr];
-@@ -6099,7 +15553,7 @@
+@@ -6099,7 +15649,7 @@
      bd.Format = DXGI_FORMAT_UNKNOWN;
      bd.SampleDesc.Count = 1;
      bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -71932,7 +72209,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd,
              D3D12_RESOURCE_STATE_COPY_DEST, NULL,
              &IID_ID3D12Resource, (void**)&g.movie_overlay_readback))) {
-@@ -6124,7 +15578,7 @@
+@@ -6124,7 +15674,7 @@
       * dedicated upload buffer lets host presentation append to the same
       * command list without a second fence/wait on every movie frame. */
      hp.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -71941,7 +72218,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd,
              D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
              &IID_ID3D12Resource, (void**)&g.movie_upload))) {
-@@ -6192,6 +15646,12 @@
+@@ -6192,6 +15742,12 @@
          return;
      }
      ID3D12Resource* rt = g.surfaces[target].tex;
@@ -71954,7 +72231,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      D3D12_RESOURCE_BARRIER b = {0};
      b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
      b.Transition.pResource = rt;
-@@ -6305,7 +15765,20 @@
+@@ -6305,7 +15861,20 @@
      ld_movie_reset_rings();
  }
  
@@ -71976,7 +72253,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  static void sink_draw_arrays(void* u, const rsx_dispatch* r, u32 first, u32 count)
  {
      (void)u; (void)r; g_ld_stats.packets_seen++;
-@@ -6341,6 +15814,39 @@
+@@ -6341,6 +15910,39 @@
      if (dc.n_arr >= 256) { g_ld_stats.packets_queue_full++; return; }
      dc.arr[dc.n_arr].first = 0; dc.arr[dc.n_arr].count = bytes / stride;
      dc.n_arr++;
@@ -72016,7 +72293,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      g_ld_stats.packets_queued++;
  }
  
-@@ -6579,6 +16085,34 @@
+@@ -6579,6 +16181,34 @@
      if (rs.blend_enable)
          fprintf(file, "bf=%X/%X/%X/%X eq=%X/%X ", rs.sf_rgb, rs.df_rgb, rs.sf_a, rs.df_a,
                  rs.eq_rgb, rs.eq_a);
@@ -72051,7 +72328,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      fprintf(file, "at=%u/0x%X/0x%X ", rs.alpha_test_enable, rs.alpha_func, rs.alpha_ref_raw);
      fprintf(file, "sc=%08X/%08X ", rsx_dsp_reg(&g.rsx, M_SCISSOR_HORIZONTAL), rsx_dsp_reg(&g.rsx, M_SCISSOR_VERTICAL));
      if (rs.stencil_enable)
-@@ -7000,10 +16534,12 @@
+@@ -7000,10 +16630,12 @@
      }
  }
  
@@ -72068,7 +72345,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          : occurrence;
  }
  
-@@ -7063,9 +16599,414 @@
+@@ -7063,9 +16695,414 @@
      }
  }
  
@@ -72483,7 +72760,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (g_ld_movie_mode && !ld_movie_composite_ui_enabled()) return;
      if (!dc.n_packets) { g_ld_stats.groups_empty++; return; }
      g_ld_stats.groups_seen++;
-@@ -7094,6 +17035,7 @@
+@@ -7094,6 +17131,7 @@
              for (u32 i = 0; i < 16; i++)
                  g.rsx.constants[108 + i / 4][i % 4] =
                      g_ld_a010_camera_bits[i];
@@ -72491,7 +72768,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              static u64 repairs = 0;
              repairs++;
              if (repairs <= 16 || (repairs & (repairs - 1)) == 0) {
-@@ -7124,8 +17066,65 @@
+@@ -7124,8 +17162,65 @@
          g_ld_profile.total_used_attribute_max = used_layout.count;
      const LONGLONG fetch_pack_begin = ld_profile_qpc();
  #endif
@@ -72559,7 +72836,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      } else if (ld_vertex_hoist_fetch()) {
          rsx_vertex_layout_plan legacy_layout;
          ld_layout_plan_get(0xFFFFu, &legacy_layout);
-@@ -7139,41 +17138,74 @@
+@@ -7139,41 +17234,74 @@
      g_ld_profile.total.vertex_fetch_pack_qpc +=
          (u64)(ld_profile_qpc() - fetch_pack_begin);
  #endif
@@ -72646,7 +72923,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          /*
           * The replay-proven renderer recycles this upload ring mid-frame.
           * Live used to drop every remaining draw instead, which discarded
-@@ -7189,17 +17221,28 @@
+@@ -7189,17 +17317,28 @@
          g.srv_ring_used = 0;
          g.smp_ring_used = 0;
      }
@@ -72677,7 +72954,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!pso) {
  #if defined(YZ_PERF_PROFILE)
          ld_profile_note_rejected_pso();
-@@ -7209,8 +17252,9 @@
+@@ -7209,8 +17348,9 @@
          return;   /* no fallback in live path */
      }
      u32 vertex_cb_offset = 0;
@@ -72688,7 +72965,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (vertex_cb_plan == 0) {
  #if !defined(YZ_PERF_CLEAN)
          g_ld_vertex_constant_ring_recycles++;
-@@ -7226,7 +17270,7 @@
+@@ -7226,7 +17366,7 @@
              return;
          g.cb_used = 0;
          vertex_cb_plan = rsx_vertex_constant_ring_plan(
@@ -72697,7 +72974,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              &vertex_cb_offset);
      }
      if (vertex_cb_plan != 1) {
-@@ -7258,6 +17302,24 @@
+@@ -7258,6 +17398,24 @@
                rsx_dsp_texture st; rsx_dsp_get_texture(&g.rsx, u, &st);
                if (st.enabled && st.offset == (u32)skip) return;
            } }
@@ -72722,7 +72999,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* LD_TRACE_PSO=<hex key>: raw vertex attributes + unit-0 texels of the
       * first three draws with that CSV pso_key. */
      { static u64 tk = 1; static int tn;
-@@ -7350,12 +17412,16 @@
+@@ -7350,12 +17508,16 @@
          rsx_dsp_get_surface(&g.rsx, &msf);
          const u32 want = ld_rt_count(msf.color_target);
          for (u32 r = 1; r < want; r++) {
@@ -72741,7 +73018,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              mrt[n_mrt++] = s;
          }
      }
-@@ -7368,13 +17434,69 @@
+@@ -7368,13 +17530,69 @@
      rsx_dsp_viewport vp;
      rsx_dsp_get_surface(&g.rsx, &sf);
      rsx_dsp_get_viewport(&g.rsx, &vp);
@@ -72813,7 +73090,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (u32 u = 0; u < SRV_TABLE_SIZE; u++) slots[u] = SRV_WHITE;
      for (u32 u = 0; u < SMP_TABLE_SIZE; u++) smp_slots[u] = SMP_DEFAULT;
      /* A draw that samples its own zeta while not writing depth (deferred
-@@ -7423,7 +17545,11 @@
+@@ -7423,7 +17641,11 @@
                }
            }
        } }
@@ -72825,7 +73102,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          rsx_dsp_texture t; rsx_dsp_get_texture(&g.rsx, u, &t);
          /* LD_PS1_BUF0=1 -- DIAGNOSTIC, not a fix. Force a 24-bit PS1 VRAM
           * bind at buffer 1 (offset 0x4003C0) to sample buffer 0 (0x400000).
-@@ -7441,7 +17567,49 @@
+@@ -7441,7 +17663,49 @@
                t.offset = 0x400000u; }
          if (!t.enabled) continue;
          texture_mask |= 1u << u;
@@ -72875,7 +73152,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          /* Pick WHICH surface at this offset to sample.
           *
           * Matching on (location, offset) alone was fine when only one surface
-@@ -7463,7 +17631,8 @@
+@@ -7463,7 +17727,8 @@
           * depth read: try the zeta first. Before, the colour surface at the
           * same address was taken (zeros). */
          int zeta_pref = 0;
@@ -72885,7 +73162,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              for (u32 i = 0; i < g.n_zdepths; i++)
                  if (g.zdepths[i].location == t.location &&
                      g.zdepths[i].offset == t.offset &&
-@@ -7471,18 +17640,37 @@
+@@ -7471,18 +17736,37 @@
                      zeta_pref = 1;
                      break;
                  }
@@ -72927,7 +73204,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          /* LD_UVDBG=1: the texture coordinates of the draw that samples the PS1
           * framebuffer. Placed here rather than in fetch_batches because that
           * function is not on this draw's path -- probing it printed nothing at
-@@ -7559,7 +17747,68 @@
+@@ -7559,7 +17843,68 @@
                    }
                }
            } }
@@ -72997,7 +73274,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              static u32 n_dbg = 0;
              if (PS3_LOG_FIRST(n_dbg, 24)) {
                  fprintf(stderr, "[alias-miss] tex %u:0x%08X fmt=0x%02X %ux%u target=%u surf:",
-@@ -7572,8 +17821,10 @@
+@@ -7572,8 +17917,10 @@
          }
          if (sampled < 0 && !zeta_pref && g.surfaces[target].location == t.location &&
              g.surfaces[target].offset == t.offset) {
@@ -73010,7 +73287,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              g_ld_bind_surf++;
          } else if (sampled >= 0) {
              /* LD_ALIAS_DBG also reports the HIT. A texture that aliases a render
-@@ -7595,6 +17846,10 @@
+@@ -7595,6 +17942,10 @@
                              g.surfaces[sampled].offset,
                              g.surfaces[sampled].w, g.surfaces[sampled].h);
              }
@@ -73021,7 +73298,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              {   /* a smaller texture reads the surface's top-left samples, texel for sample */
                  const int sw = surface_window((u32)sampled, &t, alias_dbg);
                  if (sw >= 0) { slots[u] = (u32)sw; g_ld_bind_surf++; continue; }
-@@ -7611,10 +17866,11 @@
+@@ -7611,10 +17962,11 @@
              /* Mirror the replay-proven depth-RT contract: address and format
               * must match, and the pass must have executed a depth-writing draw.
               * Clear-only zetas intentionally fall through to guest VRAM. */
@@ -73034,7 +73311,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
                          (current_zslot != 1 + i || self_zeta_read)) {
                          if (zdepth_snapshot(1 + i))
                              sampled_depth = (int)i;
-@@ -7644,18 +17900,68 @@
+@@ -7644,18 +17996,68 @@
              if (sampled_depth >= 0) {
                  slots[u] = SRV_ZDEPTH_BASE + sampled_depth;
                  g_ld_zdepth_srv_binds++;
@@ -73106,7 +73383,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      const u32 vtex_mask = vertex_texture_mask();
      u32 vtex_slots[SRV_TABLE_SIZE];
      for (u32 u = 0; u < SRV_TABLE_SIZE; u++)
-@@ -7675,7 +17981,7 @@
+@@ -7675,7 +18077,7 @@
              g_ld_vtex_unsupported++;
      }
      const u32 required_srv_tables = 1u + (vtex_mask != 0);
@@ -73115,7 +73392,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          sampler_table_needs_flush(smp_slots)) {
          /* Every descriptor referenced by the old command list is consumed
           * before recycling its shader-visible heap entries. Texture upload
-@@ -7720,27 +18026,43 @@
+@@ -7720,27 +18122,43 @@
          }
      }
      {
@@ -73165,7 +73442,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      const float W = sf.clip_w ? (float)sf.clip_w : (float)g.width;
      const float H = sf.clip_h ? (float)sf.clip_h : (float)g.height;
-@@ -7757,32 +18079,138 @@
+@@ -7757,32 +18175,138 @@
          xf[5] = -((vp.translate[1] - Hv * 0.5f) / (Hv * 0.5f));
          xf[6] = vp.translate[2];
      }
@@ -73325,7 +73602,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* Guest scissor, intersected with the surface rect. The nv40 reset value
       * is a full-window 4096x4096; never-written regs read 0 here, so an
       * unwritten scissor means "no scissor". A WRITTEN zero width or height is
-@@ -7795,8 +18223,14 @@
+@@ -7795,8 +18319,14 @@
          const u32 sv = rsx_dsp_reg(&g.rsx, M_SCISSOR_VERTICAL);
          /* The scissor is in pixels too: scale it to the sample grid. */
          const LONG ax = (LONG)sf.aa_sx, ay = (LONG)sf.aa_sy;
@@ -73342,7 +73619,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          const int written = g.rsx.seen[M_SCISSOR_HORIZONTAL >> 2] != 0 ||
                              g.rsx.seen[M_SCISSOR_VERTICAL >> 2] != 0;
          if (written) {
-@@ -7808,19 +18242,67 @@
+@@ -7808,19 +18338,67 @@
              if (sc.bottom < sc.top)      sc.bottom = sc.top;
          }
      }
@@ -73418,7 +73695,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      {
          const u64 serial = ++g_ld_recent_draw_total;
          ld_recent_draw* draw =
-@@ -7850,28 +18332,64 @@
+@@ -7850,28 +18428,64 @@
          draw->clip_h = sf.clip_h;
          draw->srv_ring_used = g.srv_ring_used;
          draw->sampler_ring_used = g.smp_ring_used;
@@ -73491,7 +73768,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          z->draws++;
          if (depth_state.depth_test) z->depth_test_draws++;
          if (depth_state.depth_write) z->depth_write_draws++;
-@@ -7880,8 +18398,12 @@
+@@ -7880,8 +18494,12 @@
          /* A write-enable bit alone does not prove that this draw produced a
           * usable depth map.  With depth testing disabled RSX does not execute
           * the depth pass represented by this tracked zeta. */
@@ -73505,7 +73782,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      }
      g_ld_stats.groups_executed++;
  #if defined(YZ_PERF_PROFILE)
-@@ -7937,8 +18459,11 @@
+@@ -7937,8 +18555,11 @@
              fflush(stderr);
          }
      }
@@ -73517,7 +73794,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ld_profile_note_ring_highwater();
  }
  
-@@ -7947,15 +18472,93 @@
+@@ -7947,15 +18568,93 @@
  #if defined(YZ_PERF_PROFILE)
      const LONGLONG begin = ld_profile_qpc();
  #endif
@@ -73611,7 +73888,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (g_ld_movie_mode && !ld_movie_composite_ui_enabled()) return;
      g_ld_stats.clears++;
      const u32 target = current_surface();
-@@ -7990,7 +18593,19 @@
+@@ -7990,7 +18689,19 @@
          fflush(s_csv_file);
      }
      D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_handle(LD_SWAP_BUFFERS + target);
@@ -73631,7 +73908,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          const u32 c = rsx_dsp_clear_color(&g.rsx);
          float col[4] = { ((c >> 16) & 0xFF) / 255.0f, ((c >> 8) & 0xFF) / 255.0f,
                           (c & 0xFF) / 255.0f, ((c >> 24) & 0xFF) / 255.0f };
-@@ -8005,14 +18620,30 @@
+@@ -8005,14 +18716,30 @@
          { static int ct = -1;
            if (ct < 0) ct = getenv("LD_CLEAR_TEST") ? 1 : 0;
            if (ct) { col[0] = 1.0f; col[1] = 0.0f; col[2] = 1.0f; col[3] = 1.0f; } }
@@ -73668,7 +73945,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          D3D12_CPU_DESCRIPTOR_HANDLE dsv = dsv_handle(zslot);
          D3D12_CLEAR_FLAGS clear_flags = (D3D12_CLEAR_FLAGS)0;
          if (mask & RSX_CLEAR_DEPTH)
-@@ -8024,30 +18655,92 @@
+@@ -8024,30 +18751,92 @@
           * field 1). Read as Z24S8, a Z16 surface's 0xFFFF -- its far plane --
           * would clear it to 255/16777215, nearly the near plane, and every
           * LESS or LEQUAL draw into it would then fail. The nv40 reset
@@ -73769,7 +74046,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          }
      }
  }
-@@ -8102,7 +18795,8 @@
+@@ -8102,7 +18891,8 @@
      xp[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
      xp[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
      xp[4].Descriptor.ShaderRegister = 1;
@@ -73779,7 +74056,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      D3D12_STATIC_SAMPLER_DESC vsmp[RSX_DSP_NUM_VERTEX_TEXTURES] = {0};
      for (u32 i = 0; i < RSX_DSP_NUM_VERTEX_TEXTURES; i++) {
          vsmp[i].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
-@@ -8220,11 +18914,184 @@
+@@ -8220,11 +19010,184 @@
      return SUCCEEDED(hr) ? 0 : -1;
  }
  
@@ -73964,7 +74241,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      ld_present_measure_init();
  #if defined(YZ_PERF_PROFILE)
      memset(&g_ld_profile, 0, sizeof(g_ld_profile));
-@@ -8237,6 +19104,60 @@
+@@ -8237,6 +19200,60 @@
  #endif
      g.width = width; g.height = height;
      g.guest_ptr = guest_fn; g.guest_user = guest_user;
@@ -74025,7 +74302,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      {
          const char* requested = getenv("RSX_FP_CONSTANT_MODE");
          char mode = 'B';
-@@ -8336,10 +19257,14 @@
+@@ -8336,10 +19353,14 @@
      g_ld_layout_cache_count = 0;
  
      ld_enable_debug_layer();
@@ -74042,7 +74319,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          factory->lpVtbl->Release(factory); return -1;
      }
  #if defined(YZ_PERF_PROFILE)
-@@ -8356,25 +19281,48 @@
+@@ -8356,25 +19377,48 @@
      g.dev->lpVtbl->CreateCommandQueue(g.dev, &qd, &IID_ID3D12CommandQueue, (void**)&g.queue);
      g.dev->lpVtbl->CreateCommandAllocator(g.dev, D3D12_COMMAND_LIST_TYPE_DIRECT,
                                            &IID_ID3D12CommandAllocator, (void**)&g.alloc);
@@ -74092,7 +74369,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      factory->lpVtbl->Release(factory);
  
      /* RTV heap: [0..1] backbuffers, [2..] surface cache */
-@@ -8385,8 +19333,14 @@
+@@ -8385,8 +19429,14 @@
      g.rtv_step = g.dev->lpVtbl->GetDescriptorHandleIncrementSize(g.dev, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
      for (u32 i = 0; i < LD_SWAP_BUFFERS; i++) {
          g.swap->lpVtbl->GetBuffer(g.swap, i, &IID_ID3D12Resource, (void**)&g.backbuf[i]);
@@ -74109,7 +74386,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      /* upload arena */
      D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-@@ -8395,28 +19349,28 @@
+@@ -8395,28 +19445,28 @@
      bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
      bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
      bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -74143,7 +74420,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          g.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd,
          D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
          &IID_ID3D12Resource, (void**)&g.ps_cb);
-@@ -8475,23 +19429,29 @@
+@@ -8475,23 +19525,29 @@
          drd.MipLevels = 1; drd.Format = DXGI_FORMAT_D32_FLOAT_S8X24_UINT; drd.SampleDesc.Count = 1;
          drd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
          D3D12_CLEAR_VALUE dcv = {0}; dcv.Format = drd.Format; dcv.DepthStencil.Depth = 1.0f;
@@ -74176,7 +74453,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      /* dispatcher + sink */
      rsx_dispatch_sink sink = {0};
-@@ -8501,9 +19461,11 @@
+@@ -8501,9 +19557,11 @@
      sink.end = sink_end;
      sink.draw_arrays = sink_draw_arrays;
      sink.inline_array = sink_inline_array;
@@ -74188,7 +74465,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      g.ready = 1;
      g.enabled = 1;
-@@ -8615,6 +19577,32 @@
+@@ -8615,6 +19673,32 @@
      rsx_dispatch_method(&g.rsx, method, arg);
  }
  
@@ -74221,7 +74498,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  void rsx_live_draw_set_movie_mode(int on)
  {
      static unsigned long long suppressed_at_start = 0;
-@@ -8739,6 +19727,14 @@
+@@ -8739,6 +19823,14 @@
   * journal-consumer limp state renders ~0 draws/frame while flips tick). */
  u32 rsx_live_draw_get_last_draws(void) { return g_ld_last_frame_draws; }
  
@@ -74236,7 +74513,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  double rsx_live_draw_get_present_fps(void)
  {
      const u64 total = g_ld_present_total;
-@@ -8811,6 +19807,8 @@
+@@ -8811,6 +19903,8 @@
      }
      if (w > g.width)  w = g.width;
      if (h > g.height) h = g.height;
@@ -74245,7 +74522,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      const u32 pitch = (w * 4 + 255) & ~255u;          /* D3D12 copy pitch align */
      if ((UINT64)pitch * h > UPLOAD_SIZE) {
          if (serialized) {
-@@ -8853,6 +19851,7 @@
+@@ -8853,6 +19947,7 @@
          }
      }
  
@@ -74253,7 +74530,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      const u32 bbi = g.swap->lpVtbl->GetCurrentBackBufferIndex(g.swap);
      ID3D12Resource* bb = g.backbuf[bbi];
  
-@@ -8883,6 +19882,7 @@
+@@ -8883,6 +19978,7 @@
      ld_flush(LD_FLUSH_MOVIE_PRESENT);
      {
          const HRESULT present_hr = g.swap->lpVtbl->Present(g.swap, 1, 0);
@@ -74261,7 +74538,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          if (SUCCEEDED(present_hr))
              ld_present_measure_record(g_ld_frames);
          else {
-@@ -8929,12 +19929,165 @@
+@@ -8929,12 +20025,165 @@
   * through here while recording). */
  static FILE* g_ld_record_to;
  
@@ -74429,7 +74706,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (!width || !height) return UINT64_MAX;
      const int fp16 = surface->fmt == DXGI_FORMAT_R16G16B16A16_FLOAT;
      const u32 texel = fp16 ? 8u : 4u;
-@@ -8948,7 +20101,7 @@
+@@ -8948,7 +20197,7 @@
      bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
      bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
      ID3D12Resource* rb = NULL;
@@ -74438,7 +74715,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
              D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&rb)))
          return UINT64_MAX;
  
-@@ -8968,7 +20121,9 @@
+@@ -8968,7 +20217,9 @@
      dst.PlacedFootprint.Footprint.Height = height;
      dst.PlacedFootprint.Footprint.Depth = 1;
      dst.PlacedFootprint.Footprint.RowPitch = pitch;
@@ -74449,7 +74726,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
      b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-@@ -9024,6 +20179,2540 @@
+@@ -9024,6 +20275,2540 @@
      rb->lpVtbl->Release(rb);
      return nonblack;
  }
@@ -76990,7 +77267,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
  #if !defined(YZ_PERF_CLEAN)
  static void ld_parity_capture_surface(
-@@ -9199,9 +22888,434 @@
+@@ -9199,9 +22984,447 @@
      fflush(stderr);
  }
  
@@ -77374,6 +77651,19 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
 +              }
 +          }
 +      } }
++    /* [a2c] LD_A2C_LOG=1: once a second, the alpha-to-coverage draws of the frame that ended */
++    { static int lg = -1; static ULONGLONG t_log;
++      if (lg < 0) { const char* e = getenv("LD_A2C_LOG"); lg = e && atoi(e) != 0; }
++      if (lg && GetTickCount64() - t_log >= 1000ull) {
++          t_log = GetTickCount64();
++          SYSTEMTIME st;
++          GetLocalTime(&st);
++          fprintf(stderr, "[a2c] %02u:%02u:%02u.%03u frame %u: %u alpha-to-coverage draws, %u of them on a sample grid,"
++                          " %u with an alpha test of the game's own, coverage by sample %u, by host pixel %u (LD_A2C mode %d); %u coverage pipelines made so far\n",
++                  st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, g_ld_frames, s_a2c_draws, s_a2c_grid_draws,
++                  s_a2c_own_draws, s_a2c_cov_draws[0], s_a2c_cov_draws[1], ld_a2c_mode(), s_a2c_pipes);
++      }
++      s_a2c_draws = s_a2c_grid_draws = s_a2c_own_draws = s_a2c_cov_draws[0] = s_a2c_cov_draws[1] = 0; }
 +    /* GT5_SET_CYCLE="KEY=a|b,<seconds>" (tests): the setting KEY alternates between the values a and b
 +     * every so many seconds, set through the registry as the menu would, so both are measured under
 +     * the same load in one run. Each stretch's game frame rate and cores busy are logged. */
@@ -77426,7 +77716,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  
      /* LD_SURF_DUMP=<dir>: dump EVERY live surface once, with its non-black
       * count, at LD_SURF_DUMP_FRAME (default 1200).
-@@ -9243,6 +23357,71 @@
+@@ -9243,6 +23466,71 @@
                        g.surfaces[i].last_clear_generation);
            }
        } }
@@ -77498,7 +77788,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* LD_FRAME_DUMP=<dir> [+ LD_FRAME_DUMP_EVERY=<n>, default 300]: write the
       * PRESENTED surface to a .ppm every n flips. The engine could already dump
       * a surface, but only at shutdown or behind the parity harness -- neither
-@@ -9262,20 +23441,38 @@
+@@ -9262,20 +23550,38 @@
       * late scene, e.g. frames for a GIF, without thousands of early files). */
      static long dump_from = -1;
      if (dump_from < 0) { const char* e = getenv("LD_FRAME_DUMP_FROM"); dump_from = e ? atol(e) : 0; }
@@ -77542,7 +77832,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          }
      }
      if (target == LD_INVALID_SURFACE && buffer_id < 8 &&
-@@ -9296,10 +23493,29 @@
+@@ -9296,10 +23602,29 @@
          return;
      }
      g_ld_last_present_target = target;
@@ -77572,7 +77862,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          fprintf(stderr, "[frame-dump] %s %ux%u nonblack=%llu\n", path,
                  g.surfaces[target].w, g.surfaces[target].h,
                  (unsigned long long)(nb == UINT64_MAX ? 0 : nb));
-@@ -9334,6 +23550,10 @@
+@@ -9334,6 +23659,10 @@
        } }
      const u32 current = current_surface();
      surface_t* presented_surface = &g.surfaces[target];
@@ -77583,7 +77873,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      /* LD_PRESENT_DBG=1: is this surface actually finished? A surface whose last
       * clear is NEWER than its last draw has been wiped and not redrawn -- that
       * presents as a black frame. Counting them separates "we present the wrong
-@@ -9399,10 +23619,158 @@
+@@ -9399,10 +23728,158 @@
            ld_trace_target("present", target, buffer_id);
            last_present_target = target;
        } }
@@ -77742,7 +78032,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      D3D12_RESOURCE_BARRIER bar[2] = {0};
      bar[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
      bar[0].Transition.pResource = srcimg;
-@@ -9416,17 +23784,49 @@
+@@ -9416,17 +23893,49 @@
      bar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
      g.list->lpVtbl->ResourceBarrier(g.list, 2, bar);
  
@@ -77796,7 +78086,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
          if (SUCCEEDED(present_hr))
              ld_present_measure_record(g_ld_frames + 1u);
          else {
-@@ -9475,6 +23875,7 @@
+@@ -9475,6 +23984,7 @@
        g_ld_last_frame_draws = (u32)(g_ld_stats.packets_seen - packets_at_last_frame);
        packets_at_last_frame = g_ld_stats.packets_seen; }
      g_ld_frames++;
@@ -77804,7 +78094,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      ld_profile_present(g_ld_frames);
  #endif
-@@ -10153,6 +24554,30 @@
+@@ -10153,6 +24663,30 @@
                    } }
                  (void)hi; (void)rbase;
              } }
@@ -77835,7 +78125,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
            fprintf(stderr, "[fps] %.1f (frames %u..%u over %.1fs)\n",
                    (g_ld_frames - fps_f0) * 1000.0 / (double)(now - fps_t0),
                    fps_f0, g_ld_frames, (now - fps_t0) / 1000.0);
-@@ -10275,9 +24700,11 @@
+@@ -10275,9 +24809,11 @@
      }
  #endif
  
@@ -77850,7 +78140,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if !defined(YZ_PERF_CLEAN)
      g_ld_frame_vertex_constant_ring_recycles = 0;
  #endif
-@@ -10297,6 +24724,7 @@
+@@ -10297,6 +24833,7 @@
      /* let the GPU drain, then release. (Best-effort; process teardown also
       * reclaims.) */
      ld_flush(LD_FLUSH_SHUTDOWN);
@@ -77858,7 +78148,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
  #if defined(YZ_PERF_PROFILE)
      fprintf(stderr,
              "[rsx-perf-summary] frames=%u "
-@@ -10498,7 +24926,10 @@
+@@ -10498,7 +25035,10 @@
                  (unsigned long long)g_ld_shader_disk_writes[1],
                  (unsigned long long)g_ld_shader_disk_rejects);
      }
@@ -77870,7 +78160,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      shader_blob_cache_release(&g.vs_blobs);
      shader_blob_cache_release(&g.ps_blobs);
      for (u32 i = 0; i < g.n_textures; i++) if (g.textures[i].tex) g.textures[i].tex->lpVtbl->Release(g.textures[i].tex);
-@@ -10516,10 +24947,24 @@
+@@ -10516,10 +25056,24 @@
      if (g.movie_overlay_rgba) free(g.movie_overlay_rgba);
      if (g.movie_overlay_mask) free(g.movie_overlay_mask);
      if (g.white_tex) g.white_tex->lpVtbl->Release(g.white_tex);
@@ -77895,7 +78185,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      for (u32 i = 0; i < 4; i++)
          if (g.downsample_pso[i]) g.downsample_pso[i]->lpVtbl->Release(g.downsample_pso[i]);
      if (g.downsample_rootsig)
-@@ -10527,6 +24972,13 @@
+@@ -10527,6 +25081,13 @@
      if (g.depth_snapshot_rootsig)
          g.depth_snapshot_rootsig->lpVtbl->Release(
              g.depth_snapshot_rootsig);
@@ -77909,7 +78199,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (g.rootsig_x) g.rootsig_x->lpVtbl->Release(g.rootsig_x);
      if (g.swap) g.swap->lpVtbl->Release(g.swap);
      if (g_ld_info_queue) {
-@@ -10541,6 +24993,7 @@
+@@ -10541,6 +25102,7 @@
  #endif
      if (g.dev) g.dev->lpVtbl->Release(g.dev);
      memset(&g, 0, sizeof(g));
@@ -77917,7 +78207,7 @@ diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
      if (dc.verts) { free(dc.verts); dc.verts = NULL; dc.cap_verts = 0; }
      if (dc.refs) { free(dc.refs); dc.refs = NULL; dc.cap_refs = 0; }
      if (dc.compact_verts) {
-@@ -10552,3 +25005,38 @@
+@@ -10552,3 +25114,38 @@
  }
  
  #endif /* _WIN32 */

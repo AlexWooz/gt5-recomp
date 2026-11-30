@@ -134,6 +134,7 @@ performance matters more than the graphics card.
 
 The last few days; the full history since 1 November is in [CHANGELOG.md](CHANGELOG.md).
 
+- **30 Nov 2026 (evening):** softer edges on fences and tree leaves in the 720p mode and when Resolution is at least twice a 16:9 window (#64) (v0.1.140).
 - **30 Nov 2026 (later):** on a CPU with few cores the race no longer falls into slow motion when the processor is busy, and the drawing threads waste less processor time (v0.1.139).
 - **30 Nov 2026:** the force feedback strength setting works on wheels whose driver ignored it (Thrustmaster T-GT) (v0.1.138).
 - **29 Nov 2026 (late night):** the cockpit view can look into turns, following the steering (v0.1.137).

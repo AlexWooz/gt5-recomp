@@ -670,6 +670,7 @@ the launcher.
 |---|---|
 | `PS3_VIDEO_MODE=1080` | The game's 1080p mode (default). |
 | `LD_RES_TARGET=2160` | Render resolution in lines (launcher: Resolution). |
+| `LD_A2C=0.5` | Hard edges on fences and tree leaves, as before v0.1.140 (`0`: drawn solid). |
 | `PAD_BACKGROUND=1` | Pads keep working when another window has focus. |
 | `PAD_TRIGGERS=drive` | Triggers as analog throttle and brake while driving (launcher: Triggers). `PAD_TRACE=2` logs what the game reads. |
 | `PAD_STICK_DEADZONE=8` | Round stick dead zone in percent (0-30). Try 12-15 for a drifting stick. |

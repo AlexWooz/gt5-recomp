@@ -9,6 +9,16 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 30 Nov 2026
 
+🏷️ Released as **v0.1.140**
+
+🌲 **Softer edges on fences and tree leaves** (thanks cilliersprins)
+- GT5 draws the catch fences and the trees as cut-out cards with alpha-to-coverage: on a PS3 a card's transparency becomes partial coverage of each pixel's samples, and the edge comes out soft once the samples are averaged. The port cut them hard at half transparency, which gave stair-stepped tree edges and dotted fence wires. These draws now spread their transparency over a small fixed pattern wherever the picture is averaged afterwards, so the edges come out soft again:
+  - in the game's 720p mode (the game averages the four samples of each pixel itself);
+  - with Resolution at twice the window's size or more, for example 4K in a 1080p window or 5K in a 2560x1440 one (scaling down to the window averages the pattern). Not yet at 21:9 and wider, where the picture is wider than the game's own.
+- Everywhere else the edges are drawn as before: in the default 1080p mode at the window's size (the game doesn't average there, and the pattern showed as dotted wires), and with DLSS, DLAA or FSR (tried with DLAA: the pattern stayed as dashed wires).
+- `LD_A2C=0.5` in `settings.bat` brings back the old hard edges everywhere; `LD_A2C=0` draws the cards solid.
+- Checked on Europe 1.00 (Arcade, High Speed Ring) with DirectX 12 in the 720p mode and at 4K in a 1080p window, with and without SMAA, and in the 720p mode on Vulkan (Vulkan has only that case for now). No change in frame rate. Not tried on 2.xx or on AMD or Intel graphics. In those settings the first race after the update builds a few new shaders.
+
 🏷️ Released as **v0.1.139**
 
 🐢 **Small CPUs: the race keeps real time when the processor is short of cores**
