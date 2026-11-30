@@ -6,6 +6,7 @@ the launcher's Updates page shows the newest one's notes.
 
 | Version | Date | What changed |
 |---|---|---|
+| [v0.1.138](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.138) | 30 Nov 2026 | v0.1.138: force feedback strength works on every wheel |
 | [v0.1.137](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.137) | 29 Nov 2026 | v0.1.137: cockpit view look into turns |
 | [v0.1.136](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.136) | 29 Nov 2026 | v0.1.136: cockpit view level horizon and head movement |
 | [v0.1.135](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.135) | 29 Nov 2026 | Ultrawide: menu text is no longer cut off at half its width (#70) |

@@ -7,6 +7,16 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 > or repeated frames (fixed on 4 Nov and 9 Nov), so treat them as rough before-and-after comparisons.
 > From 9 Nov on, numbers are the game's own frames.
 
+## 30 Nov 2026
+
+🏷️ Released as **v0.1.138**
+
+🛞 **Force feedback strength now works on every wheel** (thanks amizz)
+- The launcher's force feedback strength (`PS3_WHEEL_FFB`) was passed to Windows as the wheel's overall gain, a DirectInput setting that some wheel drivers ignore: on a Thrustmaster T-GT, 50 % and 10 % felt the same as 100 %. The strength now scales each force the game sends (the steering forces, the centring spring and the vibrations), which every driver follows, and the overall gain stays at 100 % so wheels that did follow it don't get the strength twice. A change in the F1 menu now resends every force straight away, and so does switching the direction.
+- At 100 % (the default) nothing changes. Not tried on a real wheel here (there is none on the test PC).
+
+📝 **README: shorter, and out-of-date answers fixed.** Game updates, Resolution up to 5K, Vulkan, steering wheels and Linux were described as they were weeks ago.
+
 ## 29 Nov 2026
 
 🏷️ Released as **v0.1.137**

@@ -46561,7 +46561,7 @@ diff --git a/libs/hardware/wheel_host_win.c b/libs/hardware/wheel_host_win.c
 new file mode 100644
 --- /dev/null
 +++ b/libs/hardware/wheel_host_win.c
-@@ -0,0 +1,2128 @@
+@@ -0,0 +1,2134 @@
 +/*
 + * ps3recomp - the PC steering wheel behind the emulated G27 (see wheel.h)
 + *
@@ -46579,7 +46579,10 @@ new file mode 100644
 + *                        holds the rim and pedals there from that second on.
 + *                        anything else: a wheel whose name or VID:PID contains it.
 + *   PS3_WHEEL_RANGE      degrees of rotation the PC wheel is set to (900).
-+ *   PS3_WHEEL_FFB        force feedback strength in percent (100; 0 = off).
++ *   PS3_WHEEL_FFB        force feedback strength in percent (100; 0 = off). Each effect's
++ *                        forces are scaled by it (the device-wide DIPROP_FFGAIN, used alone
++ *                        before, is ignored by some drivers: amizz's Thrustmaster T-GT felt no
++ *                        change at 50 or 10); the device gain stays at 100 %.
 + *   PS3_WHEEL_FFB_INVERT 1 = the game's constant forces push the other way.
 + *   PS3_WHEEL_PEDALS     e.g. throttle=Y,brake=RZ,clutch=Z (axes X Y Z RX RY RZ S0 S1);
 + *                        add inv to a pedal (brake=RZinv) if it reads backwards.
@@ -47392,7 +47395,7 @@ new file mode 100644
 +    if (s_has_ffb) {
 +        /* The game centres the wheel itself (the G27's default spring). */
 +        set_prop_dword(DIPROP_AUTOCENTER, DIPH_DEVICE, 0, DIPROPAUTOCENTER_OFF);
-+        set_prop_dword(DIPROP_FFGAIN, DIPH_DEVICE, 0, (DWORD)s_gain * 100);
++        set_prop_dword(DIPROP_FFGAIN, DIPH_DEVICE, 0, DI_FFNOMINALMAX);   /* strength: fx_describe */
 +    }
 +    IDirectInputDevice8_Acquire(s_dev);
 +    if (s_has_ffb) IDirectInputDevice8_SendForceFeedbackCommand(s_dev, DISFFC_RESET);
@@ -47924,19 +47927,21 @@ new file mode 100644
 +    eff->cAxes = 1;
 +    eff->rgdwAxes = axes;
 +    eff->rglDirection = dir;
++    /* The strength setting, on the forces themselves (every driver honours those). */
++    const float g = (float)s_gain / 100.f;
 +    switch (w->type) {
 +    case WHEEL_FX_CONSTANT:
-+        prm->c.lMagnitude = di_signed(w->level * s_ffb_sign);
++        prm->c.lMagnitude = di_signed(w->level * s_ffb_sign * g);
 +        eff->cbTypeSpecificParams = sizeof(DICONSTANTFORCE);
 +        break;
 +    case WHEEL_FX_SPRING:
 +    case WHEEL_FX_DAMPER:
 +    case WHEEL_FX_FRICTION:
 +        prm->cond.lOffset = di_signed(w->center);
-+        prm->cond.lPositiveCoefficient = di_signed(w->k_pos);
-+        prm->cond.lNegativeCoefficient = di_signed(w->k_neg);
-+        prm->cond.dwPositiveSaturation = di_unsigned(w->sat);
-+        prm->cond.dwNegativeSaturation = di_unsigned(w->sat);
++        prm->cond.lPositiveCoefficient = di_signed(w->k_pos * g);
++        prm->cond.lNegativeCoefficient = di_signed(w->k_neg * g);
++        prm->cond.dwPositiveSaturation = di_unsigned(w->sat * g);
++        prm->cond.dwNegativeSaturation = di_unsigned(w->sat * g);
 +        prm->cond.lDeadBand = (LONG)di_unsigned(w->deadband);
 +        eff->cbTypeSpecificParams = sizeof(DICONDITION);
 +        break;
@@ -47944,8 +47949,8 @@ new file mode 100644
 +        u32 period = w->period_ms;
 +        if (period < 4) period = 4;
 +        if (period > 2000) period = 2000;
-+        prm->p.dwMagnitude = di_unsigned(w->magnitude);
-+        prm->p.lOffset = di_signed(w->offset * s_ffb_sign);
++        prm->p.dwMagnitude = di_unsigned(w->magnitude * g);
++        prm->p.lOffset = di_signed(w->offset * s_ffb_sign * g);
 +        prm->p.dwPeriod = period * 1000;
 +        eff->cbTypeSpecificParams = sizeof(DIPERIODIC);
 +        break; }
@@ -48420,14 +48425,15 @@ new file mode 100644
 +        s_gain = gain;
 +        fprintf(stderr, "[wheel] force feedback strength %d%%\n", s_gain);
 +        if (s_dev) {
-+            if (s_has_ffb) set_prop_dword(DIPROP_FFGAIN, DIPH_DEVICE, 0, (DWORD)s_gain * 100);
++            /* Every effect sent again with the new strength (2: even one whose game data didn't change). */
++            if (s_has_ffb) InterlockedExchange(&s_ffb_dirty, 2);
 +            else if (!was && gain) dev_close("force feedback switched on");
 +        }
 +    }
 +    if (sign != s_ffb_sign) {
 +        s_ffb_sign = sign;
 +        fprintf(stderr, "[wheel] force feedback direction %s\n", sign < 0.f ? "inverted" : "normal");
-+        wheel_host_ffb_changed();   /* the effects are sent again */
++        InterlockedExchange(&s_ffb_dirty, 2);   /* the effects are sent again, all of them */
 +    }
 +}
 +

@@ -714,6 +714,20 @@ void trace(uint32_t self, uint32_t mode, uint32_t out)
     static int last_t = -1, last_b = -1;
     static unsigned lines;
     if (!(mode == 1 || mode == 3) || self != s_player_self || !guest_ok(out, 0x10)) return;
+    if (s_trace >= 3 && guest_ok(out, 0x40)) {   // PAD_TRACE=3: the whole out block at each change (+0x20 bit 0
+                                                  // horn, 0x20 wipers, 0x50 lights; +0x2F 2 look back: EU 2.11)
+        static uint8_t prev[0x40];
+        static unsigned plines;
+        uint8_t cur[0x40];
+        memcpy(cur, vm_base + out, sizeof cur);
+        if (memcmp(cur, prev, sizeof cur) && plines < 4000) {
+            plines++;
+            memcpy(prev, cur, sizeof cur);
+            char hex[0x40 * 3 + 1];
+            for (int i = 0; i < 0x40; i++) snprintf(hex + i * 3, 4, "%02X ", cur[i]);
+            fprintf(stderr, "[pad-out] t=%llu out %08X: %s\n", cellPad_now_ms(), out, hex);
+        }
+    }
     const uint8_t f = rd8(out);
     const int t = (f & 2) ? (int)rd16(out + 8) * 100 / 4096 : 0;
     const int b = (f & 4) ? (int)rd16(out + 0xA) * 100 / 4096 : 0;
@@ -748,7 +762,7 @@ void gt5_padmap_apply()
         return;
     }
     e = getenv("PAD_TRACE");
-    s_trace = e && atoi(e) >= 2;   // play.bat ships PAD_TRACE=1: this many lines only when asked for
+    s_trace = e && atoi(e) >= 2 ? atoi(e) : 0;   // play.bat ships PAD_TRACE=1: this many lines only when asked for
     e = getenv("PAD_DRIVE_DUMP");
     s_dump = e && *e && *e != '0';
     // Found once, when the game is loaded. The wrapper is registered under the descriptor's address and
