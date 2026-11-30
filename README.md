@@ -40,7 +40,7 @@ releases run, on the disc version 1.00 or with game updates up to 2.17. See
 
 ## Contents
 
-- **Getting started:** [Install](#install) · [The launcher](#launcher) · [Updating](#updating) · [Controls](#controls) · [Linux](#linux)
+- **Getting started:** [Install](#install) · [The launcher](#launcher) · [Updating](#updating) · [Controls](#controls) · [LAN play](#lan-play) · [Linux](#linux)
 - **Help:** [Current state](#current-state) · [Feedback](#feedback) · [FAQ](#faq)
 - **By hand:** [Requirements](#requirements) · [Which copy of GT5](#which-copy-of-gt5) · [Game updates](#game-updates) · [Setup](#setup) · [Switches](#switches)
 - **About:** [What this repository contains](#repo-contents) · [Modding](#modding) · [Credits](#credits) · [License](#license)
@@ -84,6 +84,7 @@ window, then **Play**.
   [keyboard keys](#keyboard-keys).
 - **Game:** [cockpit and outside camera](#cockpit-view), [player name](#player-name), language, volume,
   mods from `GT5\mods`.
+- **LAN play:** [racing other PCs on your network](#lan-play).
 - **Updates:** your version, the newest one and what changed. **Update now** installs it.
 - **Help:** **Save logs for a report** (one `.zip` on the desktop, with your Windows user name, PC name and
   folders removed), the shader cache, game updates, DLC and the Master Mod.
@@ -218,6 +219,37 @@ the same time.
 |---|---|---|
 | Mouse steering speed, `PS3_MOUSE_STEER_SENS` | 100 | Percent (1-1000). At 100, about a 1080p screen's width of movement goes from straight to full lock. Windows' pointer speed doesn't affect it. |
 | Wheel straightens by itself, `PS3_MOUSE_STEER_CENTER` | off | When the mouse stops, the wheel returns to centre at this percent of full lock per second (the launcher's Slowly / Medium / Quickly = 50 / 100 / 200). |
+
+<a id="lan-play"></a>
+
+## LAN play
+
+Two or more PCs on the same network race each other in the game's **LAN Battle**. Every PC needs the game
+at update 2.11 with the [Master Mod](#game-mods) (the same Master Mod version on each) and a car in the
+garage.
+
+1. Launcher > **LAN play**: tick **Play on a local network**, type your name, and pick **This PC**: the
+   network the other PCs are on. The page is greyed until the game is at 2.11 with the Master Mod.
+2. **Play**. Windows may ask once whether the game may use the network: allow it.
+3. **To host:** **Online Race** > **LAN Battle** > **Create New**, set up the race, **OK**. When everyone is
+   in, each player picks **Go to Track**, and the host **Start Race**.
+4. **To join:** **Online Race** > **LAN Battle**, pick the room (**Triangle** refreshes the list), **Yes**.
+5. **To leave a race:** **Start** > **Exit**. You go back to the room.
+
+The others see your name with the last number of this PC's address, for example `Jess-23`: letters A-Z,
+digits, `-` and `_` (other characters are left out).
+
+If a room doesn't show up (another network, a VPN, some Wi-Fi networks, a PC on Linux), type the host's
+address in **Other PCs** on the joining PC: the address the host's launcher shows under **This PC**. Several
+addresses go with commas between them.
+
+Not available: voice chat, text chat, rankings and the other online services, and play over the internet
+without a VPN that puts the PCs on one network. The game sends nothing to the internet during LAN play.
+
+Without the launcher, in `settings.bat`: `set "GT5_LAN=1"`, `set "GT5_LAN_IP=<this PC's address>"`,
+`set "GT5_LAN_ID=Jess-23"` (your name in the room; without it, `Player-` and the address's last number)
+and, if needed, `set "GT5_LAN_PEERS=<other addresses>"`. On Linux the same as `export` lines in
+`GT5/settings.sh`; there, without `GT5_LAN_ID`, the name comes from `PS3_USER_NAME`.
 
 <a id="current-state"></a>
 
@@ -686,6 +718,7 @@ the launcher.
 | `PS3_COCKPIT_*`, `PS3_OUTSIDE_FOV` | Camera settings, see [Cockpit view](#cockpit-view). |
 | `PS3_ASPECT`, `PS3_WINDOW_SIZE` | Screen shape and window size, see the [FAQ](#faq). |
 | `PS3_USER_NAME=Jess` | Player name instead of "User". |
+| `GT5_LAN=1`, `GT5_LAN_IP`, `GT5_LAN_PEERS`, `GT5_LAN_ID` | [LAN play](#lan-play): on, this PC's address, other PCs' addresses, your name in the room. |
 | `PS3_MUTE=1` | No sound. |
 | `LD_WATCH=1` (or **F9**) | Watch mode for B-Spec and replays: draws every other frame, nothing while minimized, lower priority. Turns on after 10 s without input. |
 | `LD_SHADERS=wait` | Asynchronous shader loading off. |

@@ -80239,7 +80239,7 @@ diff --git a/libs/video/rsx_vertex_compact.h b/libs/video/rsx_vertex_compact.h
 diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
 --- a/runtime/ppu/tests/boot_main.cpp
 +++ b/runtime/ppu/tests/boot_main.cpp
-@@ -43,6 +43,22 @@
+@@ -43,6 +43,27 @@
  #include <stdio.h>
  #include <stdlib.h>
  
@@ -80247,11 +80247,16 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
 + * is in guest memory, before any guest code (for data a title changes, such as a constant).
 + * Zero-initialised statics, so registering before main's own initialisers is safe. */
 +typedef void (*ps3_on_loaded_fn)(void);
-+static ps3_on_loaded_fn s_on_loaded[8];
++static ps3_on_loaded_fn s_on_loaded[16];   /* GT5 alone registers 9 */
 +static int s_on_loaded_n;
++static int s_on_loaded_lost;
 +extern "C" void ps3_on_loaded(ps3_on_loaded_fn fn)
 +{
-+    if (fn && s_on_loaded_n < 8) s_on_loaded[s_on_loaded_n++] = fn;
++    if (!fn) return;
++    if (s_on_loaded_n < (int)(sizeof(s_on_loaded) / sizeof(s_on_loaded[0])))
++        s_on_loaded[s_on_loaded_n++] = fn;
++    else
++        s_on_loaded_lost++;   /* said once the image is loaded (stdio may not be up yet here) */
 +}
 +/* libs/video/display_aspect.c: the frame size for a 1280x720 mode on this screen. */
 +extern "C" void ps3_display_render_size(uint32_t base_w, uint32_t base_h, uint32_t* w, uint32_t* h);
@@ -80262,7 +80267,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  extern "C" {
  uint32_t ppu_load_elf(const char* path);
  void     ppu_recomp_register(void);
-@@ -70,10 +86,54 @@
+@@ -70,10 +91,54 @@
  #include <string.h>
  #include <stdlib.h>
  #include <signal.h>
@@ -80318,7 +80323,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  /* timeBeginPeriod: windows.h is included with WIN32_LEAN_AND_MEAN, which
   * excludes the multimedia timer API, so it must be asked for by name -- and
   * AFTER windows.h, since timeapi.h uses UINT and friends. */
-@@ -118,28 +178,28 @@
+@@ -118,28 +183,28 @@
          const char* k = s_env[i].key;
          MemoryBarrier();
          if (!k) break;
@@ -80369,7 +80374,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      }
      AcquireSRWLockExclusive(&s_env_lock);
      const char* val = NULL; int found = 0;
-@@ -170,11 +230,40 @@
+@@ -170,11 +235,40 @@
  extern "C" const char* g_last_hle_name;
  
  extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx;
@@ -80410,7 +80415,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      fprintf(stderr, "[CRASH] last HLE NID 0x%08X (%s)\n",
              g_last_hle_nid, g_last_hle_name ? g_last_hle_name : "");
      if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2)
-@@ -183,25 +272,27 @@
+@@ -183,25 +277,27 @@
                  (unsigned long long)er->ExceptionInformation[1]);
      if (g_active_ctx) fprintf(stderr, "[CRASH] guest ctr=0x%08X lr=0x%08X r3=0x%08X\n",
            (uint32_t)g_active_ctx->ctr, (uint32_t)g_active_ctx->lr, (uint32_t)g_active_ctx->gpr[3]);
@@ -80455,7 +80460,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      return EXCEPTION_EXECUTE_HANDLER;
  }
  #endif
-@@ -229,6 +320,7 @@
+@@ -229,6 +325,7 @@
                      (unsigned long long)((char*)frames[i] - (char*)m));
      }
      fflush(stderr);
@@ -80463,7 +80468,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      _exit(3);
  }
  #endif
-@@ -282,7 +374,17 @@
+@@ -282,7 +379,17 @@
   * backend's headless software path anywhere else -- the same selection
   * runtime/host/host_posix.c makes, so the ticker below is backend-agnostic
   * and a POSIX host gets a frame clock instead of no clock at all. */
@@ -80482,7 +80487,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
  extern "C" void rsx_d3d12_backend_present(void);
  extern "C" int  rsx_d3d12_backend_pump_messages(void);
-@@ -307,6 +409,7 @@
+@@ -307,6 +414,7 @@
  extern "C" void cellGcm_rsx_process_fifo(void);   /* cellGcmSys.c: drain get->put */
  extern "C" void cellGcm_fifo_kick_wait(unsigned ms); /* idle wait, woken by a kick */
  extern "C" unsigned cellGcm_flip_request_count(void);
@@ -80490,7 +80495,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  extern "C" unsigned cellGcmGetCurrentDisplayBufferId(void);
  extern "C" int sys_event_queue_inject(unsigned int, unsigned long long, unsigned long long, unsigned long long, unsigned long long);
  
-@@ -321,12 +424,18 @@
+@@ -321,12 +429,18 @@
                                                                  uint32_t, uint32_t),
                                      void* user);
  extern "C" void  rsx_live_draw_present(uint32_t buffer_id);
@@ -80509,7 +80514,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  extern "C" uint32_t cellGcmResolveLocated(int local, uint32_t offset);
  extern "C" uint32_t cellGcmResolveIO(uint32_t offset);
  
-@@ -350,7 +459,16 @@
+@@ -350,7 +464,16 @@
          ea = cellGcmResolveLocated(1, offset);          /* RSX local VRAM */
      } else {
          ea = cellGcmResolveIO(offset);                  /* main, via the IO table */
@@ -80527,7 +80532,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      }
      if (!ea || ea == 0xFFFFFFFFu ||
          (uint64_t)ea + min_bytes > 0x100000000ull) return nullptr;
-@@ -446,8 +564,135 @@
+@@ -446,8 +569,135 @@
  
  extern "C" const char* cellGame_get_title(void);   /* PARAM.SFO TITLE, for the caption */
  
@@ -80663,7 +80668,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      /* Window caption: $PS3_TITLE wins, else the TITLE field PARAM.SFO already
       * gave cellGame, else a neutral name. It used to fall back to a specific
       * other title, so every port announced itself as that game. */
-@@ -461,21 +706,43 @@
+@@ -461,21 +711,43 @@
       * backbuffer when its clip EQUALS the backend size, so a title that renders
       * into something other than 1280x720 must say so: RSX_W / RSX_H. */
      uint32_t rsx_w = 1280, rsx_h = 720;
@@ -80710,7 +80715,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
          rsx_ok = (rsx_backend_init(rsx_w, rsx_h, _title) == 0);
      }
      fprintf(stderr, "[rsx] backend init %s\n", rsx_ok ? "OK -- window open" : "FAILED");
-@@ -485,7 +752,24 @@
+@@ -485,7 +757,24 @@
       * window DXGI Present throttles hard, which previously stalled these ticks and
       * paced the game's main loop to ~0.5fps. Drive the ticks off REAL elapsed time
       * and catch up in a bounded burst so present latency never slows the game. */
@@ -80736,7 +80741,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      for (;;) {
          /* Was Sleep(4). The FIFO kick event existed, was signalled on a dry
           * fence queue, and had no waiter -- so a guest starved for `get` or a
-@@ -494,9 +778,10 @@
+@@ -494,9 +783,10 @@
           * does. */
          cellGcm_fifo_kick_wait(4);
          ULONGLONG now = GetTickCount64();
@@ -80749,7 +80754,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
              cellGcmTickFlip();
              /* Present a pending flip BEFORE draining further: the flip fires
               * at a get==put frame boundary (guest thread), so the batch held
-@@ -505,8 +790,8 @@
+@@ -505,8 +795,8 @@
               * writes and showed empty or mixed batches. */
              {
                  if (rsx_ok && cellGcm_take_flip_pending()) {
@@ -80760,7 +80765,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
                  }
              }
              /* Drain the game's GCM FIFO every tick -- this writes the RSX sync-fence
-@@ -514,32 +799,68 @@
+@@ -514,32 +804,68 @@
               * Doing it here (not after present) keeps those fences advancing at 60Hz
               * even when present() throttles on a hidden/occluded window. */
              if (rsx_ok) cellGcm_rsx_process_fifo();
@@ -80838,7 +80843,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
                  static ULONGLONG s_win=0; static int s_pf=0, s_pres=0; static ULONGLONG s_presms=0;
                  s_pf += fired; s_pres++;
                  ULONGLONG t0=GetTickCount64(); rsx_present_frame(); ULONGLONG t1=GetTickCount64();
-@@ -557,9 +878,9 @@
+@@ -557,9 +883,9 @@
                   * flash a partial frame (clear + a few draws). Before the
                   * first flip present freely so the window isn't stuck white
                   * during boot. */
@@ -80850,7 +80855,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
                      last_flip = fc;
                  } else if (fc == 0) {
                      rsx_backend_present();
-@@ -601,6 +922,8 @@
+@@ -601,6 +927,8 @@
  
  extern "C" const char* g_hle_inflight[];   /* ppu_hle.cpp; 64 entries */
  extern "C" void ppu_report_guest_lrs(void); /* ppu_loader.cpp */
@@ -80859,7 +80864,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  
  static void dump_threads(const char* label, HMODULE self)
  {
-@@ -934,45 +1257,45 @@
+@@ -934,45 +1262,45 @@
              dump_threads("console", self);
          } else if (!strcmp(verb, "find32") && sscanf(cmd, "%*s %x", &a) == 1) {
              /* find32 <hex>: every aligned big-endian u32 equal to <hex> in committed
@@ -80934,7 +80939,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
          } else if (!strcmp(verb, "prof") && sscanf(cmd, "%*s %u %u", &a, &b) >= 1) {
              dbg_prof((DWORD)a, b ? b : 5);
          } else if (!strcmp(verb, "hle")) {
-@@ -1006,6 +1329,108 @@
+@@ -1006,6 +1334,108 @@
      return 0;
  }
  
@@ -81043,7 +81048,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  static DWORD WINAPI hang_watchdog(LPVOID)
  {
      HMODULE self = NULL;
-@@ -1023,6 +1448,68 @@
+@@ -1023,6 +1453,68 @@
      snprintf(lbl, sizeof lbl, "%ds sample", t1); dump_threads(lbl, self);
      Sleep((DWORD)(t2 - t1) * 1000);
      snprintf(lbl, sizeof lbl, "%ds sample", t2); dump_threads(lbl, self);
@@ -81112,7 +81117,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      return 0;
  }
  #endif
-@@ -1085,12 +1572,50 @@
+@@ -1085,12 +1577,50 @@
  
  int main(int argc, char** argv)
  {
@@ -81163,7 +81168,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
          const char** flag = !strncmp(a, "--username", 10) ? &username
                            : !strncmp(a, "--psnr", 6)      ? &psnr : NULL;
          if (!flag) { if (!elf) elf = a; continue; }
-@@ -1098,17 +1623,55 @@
+@@ -1098,17 +1628,55 @@
          if (eq) *flag = eq + 1;
          else if (i + 1 < argc) *flag = argv[++i];
      }
@@ -81220,7 +81225,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
      SetUnhandledExceptionFilter(ydkj_crash_filter);
      AddVectoredExceptionHandler(0 /*last*/, [](EXCEPTION_POINTERS* ep)->LONG{
          if (ep->ExceptionRecord->ExceptionCode == 0xC00000FDu /*STACK_OVERFLOW*/) {
-@@ -1121,6 +1684,15 @@
+@@ -1121,6 +1689,15 @@
      { ULONG g=256*1024; SetThreadStackGuarantee(&g); }  /* reserve stack so the SO handler can run */
      signal(SIGABRT, ydkj_abort_handler);
      setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: don't lose prints on kill */
@@ -81236,7 +81241,7 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  #endif
  
      /* Flat VM: one host buffer, guest addr -> vm_base + addr. This maps the
-@@ -1136,8 +1708,24 @@
+@@ -1136,8 +1713,24 @@
      /* Reserve the full 4 GB guest space; pages commit on first touch via the VEH. */
      AddVectoredExceptionHandler(1, guard_report_veh);  /* diagnose 0x80000001 silent deaths */
      AddVectoredExceptionHandler(1, vm_commit_veh);
@@ -81262,13 +81267,15 @@ diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
  #else
      vm_base = (uint8_t*)calloc(1, 0xE0000000u);
      ppu_vm_size = 0xE0000000u;
-@@ -1146,6 +1734,25 @@
+@@ -1146,6 +1739,27 @@
  
      uint32_t entry = ppu_load_elf(elf);
      if (!entry) { printf("load failed\n"); return 1; }
 +
 +    /* A title's own code (GT5's src/gt5_widescreen.cpp) runs here, image loaded, nothing run yet. */
 +    for (int i = 0; i < s_on_loaded_n; i++) s_on_loaded[i]();
++    if (s_on_loaded_lost)
++        fprintf(stderr, "[boot] %d ps3_on_loaded function(s) not run: the list is full\n", s_on_loaded_lost);
 +
 +    /* PS3_POKE32=<ea>=<word>[,<ea>=<word>...] (hex): overwrite big-endian words of the loaded
 +     * image, to try a data change such as a constant without a re-lift. Old values are logged. */
@@ -85293,3 +85300,584 @@ new file mode 100644
 +
 +const gt5_upscale_api* gt5_smaa_get(void) { return 0; }
 +#endif
+diff --git a/libs/network/sysNet.c b/libs/network/sysNet.c
+--- a/libs/network/sysNet.c
++++ b/libs/network/sysNet.c
+@@ -75,6 +75,17 @@
+  * State
+  * -----------------------------------------------------------------------*/
+ 
++/* A datagram a socket kept, for PS3_NET_BIND_IP's duplicate check (net_copy). */
++typedef struct {
++    uint64_t hash;    /* FNV-1a of its bytes */
++    uint64_t ms;      /* when it was read */
++    uint32_t ip;      /* sender, network order */
++    uint32_t len;
++    uint16_t port;    /* sender's port, network order */
++    uint16_t have;
++} net_dgram_mark;
++#define NET_DUP_MARKS 8
++
+ typedef struct {
+     host_socket_t host_fd;
+     int           in_use;
+@@ -83,6 +94,10 @@
+     int           stream;   /* SOCK_STREAM or SOCK_STREAM_P2P */
+     uint16_t      vport;    /* the P2P vport it was bound to */
+     int           listening;
++    int           bound;    /* has a local address (bind, accept, or PS3_NET_BIND_IP's implicit bind) */
++    uint16_t      lport;    /* the port bind gave it, network order (0: none or ephemeral) */
++    unsigned      next_mark;
++    net_dgram_mark marks[NET_DUP_MARKS];   /* the last datagrams it kept (net_copy) */
+ } net_socket_slot;
+ 
+ static net_socket_slot s_sockets[SYS_NET_MAX_SOCKETS];
+@@ -179,6 +194,10 @@
+             s_sockets[i].stream = 0;
+             s_sockets[i].vport = 0;
+             s_sockets[i].listening = 0;
++            s_sockets[i].bound = 0;
++            s_sockets[i].lport = 0;
++            s_sockets[i].next_mark = 0;
++            memset(s_sockets[i].marks, 0, sizeof(s_sockets[i].marks));
+             return i;
+         }
+     return -1;
+@@ -218,6 +237,190 @@
+     const uint8_t* b = (const uint8_t*)a;
+     snprintf(buf, 16, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+     return buf;
++}
++
++/* PS3_NET_BIND_IP=a.b.c.d: LAN play's one switch (the launcher's LAN play
++ * page: this PC's address on the chosen network; tests: 127.0.0.x). Unset =
++ * everything in this file and in cellNetCtl.c / cellHttp.c as before.
++ * Set: every bind -- whatever address the title names: 0.0.0.0, the console
++ * IP cellNetCtl reports, anything but a 127.x address it names itself (kept:
++ * already this PC only) -- goes to this address (the port is kept),
++ * and a socket the title never bound is bound to it (port 0) before its first
++ * sendto / connect / listen, where the host would otherwise bind it to
++ * 0.0.0.0 by itself; so nothing listens on 0.0.0.0 or on another adapter.
++ * With a 127.x.x.x address nothing is reachable from, or listens on, a real
++ * adapter, so Windows Firewall never asks; two instances on one PC each take
++ * their own (127.0.0.2, 127.0.0.3). A value that is not an IPv4 address means
++ * 127.0.0.1, never 0.0.0.0. Also with the switch: no name goes to the host's
++ * resolver (gethostbyname below; a title's servers are gone and LAN play
++ * needs none), broadcasts reach PS3_NET_PEERS too (net_peers), and UDP
++ * sockets don't report a gone peer as a reset (sys_net_bnet_socket). */
++static int bind_ip(struct in_addr* out)
++{
++    static int state = -1;   /* first call: ps3_net_host_register, one thread */
++    static struct in_addr ip;
++    if (state < 0) {
++        const char* v = getenv("PS3_NET_BIND_IP");
++        state = 0;
++        if (v && *v) {
++            char b[16];
++            if (inet_pton(AF_INET, v, &ip) != 1) {
++                printf("[sys_net] PS3_NET_BIND_IP=%s is not an IPv4 address: using 127.0.0.1\n", v);
++                inet_pton(AF_INET, "127.0.0.1", &ip);
++            }
++            printf("[sys_net] PS3_NET_BIND_IP: every socket binds to %s\n", ip_str(&ip, b));
++            state = 1;
++        }
++    }
++    if (state == 1 && out) *out = ip;
++    return state == 1;
++}
++
++/* PS3_NET_BIND_IP on a 127.x address: this instance is on this PC only (two
++ * copies of a title on one PC, 127.0.0.2 and 127.0.0.3). Then a broadcast
++ * goes only to PS3_NET_PEERS (loopback has no broadcast). */
++static int bind_loopback(void)
++{
++    struct in_addr a;
++    return bind_ip(&a) && ((const uint8_t*)&a)[0] == 127;
++}
++
++/* PS3_NET_PEERS=a.b.c.d[,a.b.c.d...]: the other instances. With
++ * PS3_NET_BIND_IP set, a sendto to 255.255.255.255 also goes to each of them
++ * as unicast, same port (this instance's own address skipped): loopback has
++ * no broadcast, and some VPNs carry none. First call:
++ * ps3_net_host_register, one thread. */
++#define NET_PEERS_MAX 16
++static int net_peers(struct in_addr* out)
++{
++    static int n = -1;
++    static struct in_addr peers[NET_PEERS_MAX];
++    if (n < 0) {
++        const char* v = getenv("PS3_NET_PEERS");
++        struct in_addr self;
++        int have_self = bind_ip(&self);
++        n = 0;
++        if (v && *v && have_self) {
++            char list[512];
++            strncpy(list, v, sizeof(list) - 1);
++            list[sizeof(list) - 1] = 0;
++            for (char* t = strtok(list, ",; "); t && n < NET_PEERS_MAX; t = strtok(NULL, ",; ")) {
++                struct in_addr a;
++                char b[16];
++                if (inet_pton(AF_INET, t, &a) != 1) {
++                    printf("[sys_net] PS3_NET_PEERS: '%s' is not an IPv4 address, skipped\n", t);
++                    continue;
++                }
++                if (a.s_addr == self.s_addr) continue;
++                peers[n++] = a;
++                printf("[sys_net] PS3_NET_PEERS: broadcasts also go to %s\n", ip_str(&a, b));
++            }
++        }
++    }
++    if (out)
++        for (int i = 0; i < n; i++) out[i] = peers[i];
++    return n;
++}
++
++/* PS3_NET_BIND_IP: one copy of each broadcast. A broadcast goes out once more
++ * for every PS3_NET_PEERS entry, so a listener can get the same datagram two
++ * or three times (the broadcast, the copy for its address, an address listed
++ * twice), and answers each: GT5's room list then shows one room three times
++ * (its RoomRoot appends the request's whole list on every answer). Dropped on
++ * receive, where every path ends: only on a socket bound to a port this
++ * instance has itself sent a broadcast to (GT5: 20123, the room search, which
++ * the LAN Battle screen sends before Create New is reachable), and only a
++ * datagram equal to one that socket kept in the last second -- same sender
++ * address, same sender port, same bytes. Another PC is another address and
++ * never matches; a new search from the same PC comes from a new socket, so
++ * from another port. Other ports (the race itself, the answers) are never
++ * looked at. Unset: nothing of this runs. */
++#define NET_BCAST_PORTS_MAX 8
++#define NET_DUP_WINDOW_MS   1000
++static volatile uint16_t s_bcast_ports[NET_BCAST_PORTS_MAX];   /* network order; 0 = free */
++
++static void note_bcast_port(uint16_t port)
++{
++    if (!port) return;
++    for (int i = 0; i < NET_BCAST_PORTS_MAX; i++) {
++        if (s_bcast_ports[i] == port) return;
++        if (!s_bcast_ports[i]) { s_bcast_ports[i] = port; return; }
++    }
++}
++
++static int is_bcast_port(uint16_t port)
++{
++    if (!port) return 0;
++    for (int i = 0; i < NET_BCAST_PORTS_MAX; i++)
++        if (s_bcast_ports[i] == port) return 1;
++    return 0;
++}
++
++static uint64_t now_ms(void)
++{
++#ifdef _WIN32
++    return (uint64_t)GetTickCount64();
++#else
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
++#endif
++}
++
++/* 1: the same datagram as one of the last NET_DUP_MARKS this socket kept, read
++ * within NET_DUP_WINDOW_MS of it (a copy of one send). 0: a new one, then
++ * remembered when 'keep' (not for MSG_PEEK: the real read follows). */
++static int net_copy(net_socket_slot* so, uint32_t ip, uint16_t port, const uint8_t* p, uint32_t n,
++                    uint64_t now, int keep)
++{
++    uint64_t h = 14695981039346656037ull;   /* FNV-1a */
++    for (uint32_t i = 0; i < n; i++) h = (h ^ p[i]) * 1099511628211ull;
++    for (int i = 0; i < NET_DUP_MARKS; i++) {
++        const net_dgram_mark* m = &so->marks[i];
++        if (m->have && m->ip == ip && m->port == port && m->len == n && m->hash == h &&
++            now - m->ms <= NET_DUP_WINDOW_MS)
++            return 1;
++    }
++    if (keep) {
++        net_dgram_mark* m = &so->marks[so->next_mark++ % NET_DUP_MARKS];
++        m->have = 1; m->ip = ip; m->port = port; m->len = n; m->hash = h; m->ms = now;
++    }
++    return 0;
++}
++
++/* The local address a socket really has, for the bind lines. */
++static void bound_line(int32_t s, const char* how, const struct sockaddr_in* asked)
++{
++    struct sockaddr_in got;
++    socklen_t len = sizeof(got);
++    char ip[16], ask[16];
++    memset(&got, 0, sizeof(got));
++    getsockname(s_sockets[s].host_fd, (struct sockaddr*)&got, &len);
++    if (asked)
++        printf("[sys_net] bind(%d, %s:%u%s) %s, asked %s:%u\n", s, ip_str(&got.sin_addr, ip), ntohs(got.sin_port),
++               s_sockets[s].p2p ? ", p2p" : "", how, ip_str(&asked->sin_addr, ask), ntohs(asked->sin_port));
++    else
++        printf("[sys_net] bind(%d, %s:%u%s) %s\n", s, ip_str(&got.sin_addr, ip), ntohs(got.sin_port),
++               s_sockets[s].p2p ? ", p2p" : "", how);
++}
++
++/* PS3_NET_BIND_IP: a socket the title never bound gets that address before
++ * the call that would have the host bind it to 0.0.0.0. 0, or -1 with the
++ * host error left for host_fail(). Unset: does nothing. */
++static int ensure_bound(int32_t s, const char* why)
++{
++    struct sockaddr_in a;
++    if (s_sockets[s].bound) return 0;
++    memset(&a, 0, sizeof(a));
++    if (!bind_ip(&a.sin_addr)) return 0;
++    a.sin_family = AF_INET;
++    if (bind(s_sockets[s].host_fd, (struct sockaddr*)&a, sizeof(a)) == HOST_SOCKET_ERROR) {
++        printf("[sys_net] bind(%d) before %s failed\n", s, why);
++        return -1;
++    }
++    s_sockets[s].bound = 1;
++    bound_line(s, why, NULL);
++    return 0;
+ }
+ 
+ static void sleep_ms(int ms)
+@@ -299,6 +502,20 @@
+ 
+     host_socket_t fd = socket(AF_INET, host_type, (type >= SYS_NET_SOCK_DGRAM_P2P) ? 0 : protocol);
+     if (fd == HOST_INVALID_SOCKET) return host_fail();
++#ifdef _WIN32
++    /* PS3_NET_BIND_IP: a UDP socket behaves as on the console. Windows reports
++     * an ICMP "port unreachable" (a peer that has gone) as WSAECONNRESET on
++     * the next recvfrom of an unconnected UDP socket; BSD does not, and a
++     * title can take that error for a dead socket. */
++    if (host_type == SOCK_DGRAM && bind_ip(NULL)) {
++#ifndef SIO_UDP_CONNRESET
++#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
++#endif
++        BOOL off = FALSE;
++        DWORD got = 0;
++        WSAIoctl(fd, SIO_UDP_CONNRESET, &off, sizeof(off), NULL, 0, &got, NULL, NULL);
++    }
++#endif
+ 
+     int slot = alloc_slot(fd);
+     if (slot < 0) {
+@@ -386,9 +603,10 @@
+ int32_t sys_net_bnet_bind(int32_t s, const sys_net_sockaddr* addr, uint32_t addrlen)
+ {
+     (void)addrlen;
+-    struct sockaddr_in a;
++    struct sockaddr_in a, asked;
+     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
+     if (read_sockaddr(EA(addr), &a)) return fail(SYS_NET_EINVAL);
++    asked = a;
+     if (s_sockets[s].p2p) {
+         /* P2P sockets live on this instance's P2P port (PS3_NET_P2P_PORT,
+          * default 3658), whatever port the title names: that is the port psnr
+@@ -414,18 +632,51 @@
+ #endif
+         }
+     }
++    /* PS3_NET_BIND_IP: this address, whatever the title named (see bind_ip),
++     * except a loopback address the title named itself (127.x: already
++     * reachable from this PC only; GT5 binds one at boot, likely its own
++     * wake-up socket, and may send to it by that address). Never 0.0.0.0.
++     * A UDP socket on one address still gets the broadcasts that arrive on
++     * that adapter on Windows; on Linux it does not, so there a host is
++     * found through the others' PS3_NET_PEERS (not tried on hardware). */
++    const uint8_t* asked_ip = (const uint8_t*)&asked.sin_addr;
++    const char* how = "PS3_NET_BIND_IP";
++    int forced = 0;   /* PS3_NET_BIND_IP is on: the bind line says what the socket got */
++    if (bind_ip(NULL)) {
++        forced = 1;
++        if (asked_ip[0] == 127) {
++            a.sin_addr = asked.sin_addr;   /* as asked (a P2P socket was set to 0.0.0.0 above) */
++            how = "loopback as asked, PS3_NET_BIND_IP";
++        } else {
++            bind_ip(&a.sin_addr);
++        }
++    }
+     if (bind(s_sockets[s].host_fd, (struct sockaddr*)&a, sizeof(a)) == HOST_SOCKET_ERROR) {
+         /* Last resort for a P2P stream socket that still can't share the
+          * port: an ephemeral one. It connects, but titles that check the
+          * source port will ignore what it sends. */
+-        if (!(s_sockets[s].p2p && s_sockets[s].stream)) return host_fail();
++        if (!(s_sockets[s].p2p && s_sockets[s].stream)) {
++            int32_t r = host_fail();
++            if (forced) {
++                char ip[16];
++                printf("[sys_net] bind(%d, %s:%u) failed, errno %d\n", s, ip_str(&a.sin_addr, ip),
++                       ntohs(a.sin_port), s_errno);
++            }
++            return r;
++        }
+         a.sin_port = 0;
+         if (bind(s_sockets[s].host_fd, (struct sockaddr*)&a, sizeof(a)) == HOST_SOCKET_ERROR)
+             return host_fail();
+     }
+-    char ip[16];
+-    printf("[sys_net] bind(%d, %s:%u%s)\n", s, ip_str(&a.sin_addr, ip), ntohs(a.sin_port),
+-           s_sockets[s].p2p ? ", p2p" : "");
++    s_sockets[s].bound = 1;
++    s_sockets[s].lport = a.sin_port;
++    if (forced) {
++        bound_line(s, how, &asked);
++    } else {
++        char ip[16];
++        printf("[sys_net] bind(%d, %s:%u%s)\n", s, ip_str(&a.sin_addr, ip), ntohs(a.sin_port),
++               s_sockets[s].p2p ? ", p2p" : "");
++    }
+     if (s_sockets[s].p2p && !s_sockets[s].stream && s_p2p_dgram < 0) {
+         s_p2p_dgram = s;
+         np_psnr_set_p2p_sender(p2p_send);
+@@ -436,6 +687,7 @@
+ int32_t sys_net_bnet_listen(int32_t s, int32_t backlog)
+ {
+     if (!valid_socket(s)) return fail(SYS_NET_EBADF);
++    if (ensure_bound(s, "implicit, before listen")) return host_fail();
+     if (listen(s_sockets[s].host_fd, backlog) == HOST_SOCKET_ERROR) return host_fail();
+     s_sockets[s].listening = 1;
+     if (s_sockets[s].p2p) np_psnr_set_stream_sink(relayed_stream);
+@@ -495,6 +747,7 @@
+     }
+     s_sockets[slot].p2p = s_sockets[s].p2p;
+     s_sockets[slot].stream = 1;
++    s_sockets[slot].bound = 1;   /* the listener's address */
+     if (net_trace()) printf("[sys_net] accept(%d) -> %d\n", s, slot);
+     s_sockets[slot].vport = s_sockets[s].vport;
+     write_sockaddr(EA(addr), EA(addrlen), &a);
+@@ -536,6 +789,7 @@
+             return 0;
+         }
+     }
++    if (ensure_bound(s, "implicit, before connect")) return host_fail();
+     if (connect(s_sockets[s].host_fd, (struct sockaddr*)&a, sizeof(a)) == HOST_SOCKET_ERROR) {
+ #ifdef _WIN32
+         if (WSAGetLastError() == WSAEWOULDBLOCK) return fail(SYS_NET_EINPROGRESS);
+@@ -622,10 +876,44 @@
+     if (s_sockets[s].p2p && np_psnr_p2p_route(GUEST_PTR(EA(buf), const char*), len,
+                                              (const uint8_t*)&a.sin_addr, ntohs(a.sin_port)))
+         return (int32_t)len;   /* went through psnr's relay */
++    if (ensure_bound(s, "implicit, before sendto")) return host_fail();
+     if (would_block(s, flags, POLLOUT)) return fail(SYS_NET_EWOULDBLOCK);
++    int peers_sent = 0;
++    if (bind_ip(NULL) && a.sin_addr.s_addr == htonl(0xFFFFFFFFu)) {
++        /* A broadcast (GT5's LAN discovery sends to 255.255.255.255): a copy
++         * to each of PS3_NET_PEERS (other networks, a VPN, a Wi-Fi that drops
++         * broadcasts). On loopback that is all, and it counts as sent, as a
++         * broadcast nobody hears does on a console. On a real address the
++         * broadcast itself follows: the socket is bound to that address, so
++         * it leaves through that adapter only. */
++        struct in_addr peers[NET_PEERS_MAX];
++        int np = net_peers(peers);
++        note_bcast_port(a.sin_port);   /* its listeners drop the copies (net_copy) */
++        for (int i = 0; i < np; i++) {
++            struct sockaddr_in p = a;
++            p.sin_addr = peers[i];
++            int k = sendto(s_sockets[s].host_fd, GUEST_PTR(EA(buf), const char*), (int)len,
++                           PS3_NET_HOST_SEND_FLAGS, (struct sockaddr*)&p, sizeof(p));
++            if (net_trace()) trace("sendto-peer", s, k, &p);
++            if (k != HOST_SOCKET_ERROR) peers_sent++;
++        }
++        if (bind_loopback()) {
++            if (net_trace() && !np)
++                printf("[sys_net] sendto(%d) broadcast to port %u: loopback and no PS3_NET_PEERS, not sent\n",
++                       s, ntohs(a.sin_port));
++            return (int32_t)len;
++        }
++    }
+     int n = sendto(s_sockets[s].host_fd, GUEST_PTR(EA(buf), const char*), (int)len, PS3_NET_HOST_SEND_FLAGS,
+                    (struct sockaddr*)&a, sizeof(a));
+     if (net_trace()) trace("sendto", s, n, &a);
++    if (n == HOST_SOCKET_ERROR && peers_sent) {
++        /* The broadcast had no way out (no route for it on this adapter), but
++         * the peers got their copies: sent, as far as the title can tell. */
++        if (net_trace())
++            printf("[sys_net] sendto(%d) broadcast not sent; %d peer copies were\n", s, peers_sent);
++        return (int32_t)len;
++    }
+     return n == HOST_SOCKET_ERROR ? host_fail() : n;
+ }
+ 
+@@ -662,6 +950,20 @@
+                 continue;                     /* psnr's own packet */
+             n = (int)un;                      /* possibly a peer's, unwrapped */
+             a.sin_port = htons(port);
++        }
++        if (n >= 0 && !s_sockets[s].stream && is_bcast_port(s_sockets[s].lport) && bind_ip(NULL)) {
++            /* PS3_NET_BIND_IP: a second copy of one broadcast (see net_copy) is
++             * dropped, as if only one had arrived. A peeked copy is read away. */
++            int peek = (flags & SYS_NET_MSG_PEEK) != 0;
++            if (net_copy(&s_sockets[s], a.sin_addr.s_addr, a.sin_port, GUEST_PTR(EA(buf), const uint8_t*),
++                         (uint32_t)n, now_ms(), !peek)) {
++                if (peek) {
++                    char junk[2048];
++                    recvfrom(s_sockets[s].host_fd, junk, (int)sizeof(junk), 0, NULL, NULL);
++                }
++                if (net_trace()) trace("recvfrom-copy-dropped", s, n, &a);
++                continue;
++            }
+         }
+         break;
+     } while (1);
+@@ -739,6 +1041,8 @@
+          * dropped; map them when a title's traffic depends on one. */
+         printf("[sys_net] setsockopt(%d, level %d, 0x%X) ignored\n", s, level, (unsigned)optname);
+     }
++    if (net_trace() && bind_ip(NULL))   /* which options a title sets (SO_BROADCAST 0x20, SO_NBIO 0x1100, ...) */
++        printf("[sys_net] setsockopt(%d, level 0x%X, 0x%X, %d) -> %d\n", s, (unsigned)level, (unsigned)optname, val, ret);
+     return ret == HOST_SOCKET_ERROR ? host_fail() : 0;
+ }
+ 
+@@ -989,6 +1293,19 @@
+     uint32_t h = scratch(&s_hostent_ea, HOSTENT_SCRATCH);
+     struct addrinfo hints, *res = NULL;
+     if (!host || !h) return 0;
++    if (bind_ip(NULL)) {
++        /* PS3_NET_BIND_IP (LAN play, or this PC only): no name goes to the
++         * host's resolver. The names a title looks up are its servers', gone
++         * for GT5; a look-up would leave the network and could stall for
++         * seconds. Failing at once is what a console without internet gets.
++         * "localhost" and a dotted address still resolve, here. */
++        struct in_addr a;
++        if (strcmp(host, "localhost") != 0 && inet_pton(AF_INET, host, &a) != 1) {
++            printf("[sys_net] gethostbyname('%s') not looked up: LAN play (PS3_NET_BIND_IP)\n", host);
++            if (scratch(&s_h_errno_ea, 4)) vm_write32(s_h_errno_ea, SYS_NET_HOST_NOT_FOUND);
++            return 0;
++        }
++    }
+ 
+     memset(&hints, 0, sizeof(hints));
+     hints.ai_family = AF_INET;
+@@ -1083,6 +1400,8 @@
+     };
+     s_alloc = guest_alloc;
+     net_startup();
++    bind_ip(NULL);   /* read PS3_NET_BIND_IP once, here, and say so */
++    net_peers(NULL); /* and PS3_NET_PEERS */
+     for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++)
+         ps3_hle_register_ctx(ps3_compute_nid(tab[i].name), tab[i].name, tab[i].fn);
+     printf("[sys_net] PS3_NET_ONLINE: host sockets registered (%u exports)\n",
+diff --git a/libs/network/cellNetCtl.c b/libs/network/cellNetCtl.c
+--- a/libs/network/cellNetCtl.c
++++ b/libs/network/cellNetCtl.c
+@@ -28,6 +28,7 @@
+ #include <netdb.h>
+ #include <unistd.h>
+ #include <ifaddrs.h>
++#include <arpa/inet.h>
+ #endif
+ 
+ /* ---------------------------------------------------------------------------
+@@ -60,9 +61,40 @@
+ 
+ static NetCtlHandlerSlot s_handlers[CELL_NET_CTL_HANDLER_MAX];
+ 
++/* PS3_NET_BIND_IP (sysNet.c: the one address every socket of this instance
++ * binds to) is also the address this instance reports as its own. A title
++ * puts that address in its packets (GT5's LAN lobby tells players apart by
++ * it), so it has to be where this instance can be reached: two instances on
++ * one PC are 127.0.0.2 and 127.0.0.3, and the host's real address stays out
++ * of the title's packets and logs. A value that is not an IPv4 address means
++ * 127.0.0.1, as in sysNet.c. 0 when unset. */
++static int netctl_bind_ip(char* buf, size_t buflen)
++{
++    const char* v = getenv("PS3_NET_BIND_IP");
++    struct in_addr a;
++    if (!v || !*v) return 0;
++#ifdef _WIN32
++    {
++        static int wsa;   /* once; the socket library is left started, as below */
++        WSADATA w;
++        if (!wsa) wsa = WSAStartup(MAKEWORD(2, 2), &w) == 0 ? 1 : -1;
++    }
++#endif
++    if (inet_pton(AF_INET, v, &a) != 1) {
++        snprintf(buf, buflen, "127.0.0.1");
++        return 1;
++    }
++    {
++        const unsigned char* ip = (const unsigned char*)&a;
++        snprintf(buf, buflen, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
++    }
++    return 1;
++}
++
+ /* Try to get the host machine's IP address */
+ static int netctl_get_host_ip(char* buf, size_t buflen)
+ {
++    if (netctl_bind_ip(buf, buflen)) return 1;
+ #ifdef _WIN32
+     WSADATA wsa;
+     char hostname[256];
+@@ -194,13 +226,24 @@
+     case CELL_NET_CTL_INFO_ETHER_ADDR:
+         /* Fake PS3-like MAC: 00:04:1F:xx:xx:xx (Sony OUI). With a player name
+          * (np_psnr_identity) the low three bytes come from it, so two players
+-         * are two consoles; otherwise the historical AB:CD:EF. */
++         * are two consoles; otherwise the historical AB:CD:EF. With
++         * PS3_NET_BIND_IP (LAN play) the address goes into them too: GT5 puts
++         * this MAC into each player's LAN identity, and two PCs on one network
++         * never share an address, so no two get the same MAC even when both
++         * players kept the same name or have none. */
+         {
+             const char* id = np_psnr_identity();
++            char bip[16];
++            int lan = netctl_bind_ip(bip, sizeof(bip));
+             uint32_t h = 0xABCDEFu;
+-            if (id && *id) {
++            if ((id && *id) || lan) {
+                 h = 2166136261u;   /* FNV-1a */
+-                for (const char* p = id; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
++                if (id)
++                    for (const char* p = id; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
++                if (lan) {
++                    h = (h ^ (uint8_t)'@') * 16777619u;
++                    for (const char* p = bip; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
++                }
+             }
+             info->ether_addr.data[0] = 0x00;
+             info->ether_addr.data[1] = 0x04;
+diff --git a/libs/network/cellHttp.c b/libs/network/cellHttp.c
+--- a/libs/network/cellHttp.c
++++ b/libs/network/cellHttp.c
+@@ -29,6 +29,7 @@
+ #include <unistd.h>
+ #include <fcntl.h>
+ #include <errno.h>
++#include <arpa/inet.h>
+ typedef int http_socket_t;
+ #define HTTP_INVALID_SOCKET (-1)
+ #define http_closesocket close
+@@ -40,6 +41,25 @@
+  * through vm_base before dereferencing. */
+ extern uint8_t* vm_base;
+ #define GUEST_PTR(p, T) ((T)((p) ? (void*)(vm_base + (uint32_t)(uintptr_t)(p)) : (void*)0))
++
++/* PS3_NET_BIND_IP set (sysNet.c: LAN play, or this PC only): a request goes
++ * to no server. GT5 2.xx asks PDI's Grim servers, which are gone; a look-up
++ * and a connection attempt to them could stall for seconds, and LAN play
++ * needs none. Only "localhost" or a 127.x address is contacted; any other
++ * host fails at once, as with no internet. Unset: every host, as before. */
++static int http_host_allowed(const char* host)
++{
++    static int lan = -1;
++    struct in_addr a;
++    if (lan < 0) {
++        const char* v = getenv("PS3_NET_BIND_IP");
++        lan = v && *v ? 1 : 0;
++    }
++    if (!lan) return 1;
++    if (!host) return 0;
++    if (strcmp(host, "localhost") == 0) return 1;
++    return inet_pton(AF_INET, host, &a) == 1 && ((const unsigned char*)&a)[0] == 127;
++}
+ 
+ /* ---------------------------------------------------------------------------
+  * Internal state
+@@ -485,6 +505,12 @@
+ 
+     /* Close any previously open socket (re-send scenario) */
+     http_close_slot_socket(t);
++
++    if (!http_host_allowed(t->hostname)) {
++        printf("[cellHttp]   '%s' not contacted: LAN play (PS3_NET_BIND_IP)\n", t->hostname);
++        if (sent) vm_write32((u32)(uintptr_t)sent, (u32)0);
++        return CELL_HTTP_ERROR_CONNECTION_FAILED;
++    }
+ 
+     /* ---- Resolve hostname ---- */
+     char port_str[8];

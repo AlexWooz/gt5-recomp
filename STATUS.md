@@ -122,7 +122,8 @@ performance matters more than the graphics card.
 - The first visit to a scene stutters while its shaders compile; later visits load them from the cache.
   New shaders compile on up to 8 threads since 13 Nov, which made those stutters about three times
   shorter (a race start with about 340 new shaders: 3.4 s instead of 12.2 s).
-- Online features don't work.
+- Online features don't work, except LAN play on update 2.11 with the GT5 Master Mod (README, LAN play): so far
+  tried with two copies of the game on one PC only.
 - Some graphics glitches remain. If a track looks wrong, please
   [report it](https://github.com/MormonFTP-hub/gt5-recomp/issues/new/choose) with the track, its time
   and weather, and a screenshot. (Textures showing another texture's picture, like banners across the
@@ -134,6 +135,7 @@ performance matters more than the graphics card.
 
 The last few days; the full history since 1 November is in [CHANGELOG.md](CHANGELOG.md).
 
+- **30 Nov 2026 (night):** LAN play on update 2.11 with the GT5 Master Mod: a new launcher page, then Online Race > LAN Battle in the game. Tried with two copies on one PC; two real PCs not yet (v0.1.141).
 - **30 Nov 2026 (evening):** softer edges on fences and tree leaves in the 720p mode and when Resolution is at least twice a 16:9 window (#64) (v0.1.140).
 - **30 Nov 2026 (later):** on a CPU with few cores the race no longer falls into slow motion when the processor is busy, and the drawing threads waste less processor time (v0.1.139).
 - **30 Nov 2026:** the force feedback strength setting works on wheels whose driver ignored it (Thrustmaster T-GT) (v0.1.138).

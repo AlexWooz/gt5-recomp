@@ -72,6 +72,22 @@ for /d %%G in ("%PS3_HDD0_ROOT%\game\*") do if exist "%%G\USRDIR\vou\*.edat" set
 REM The launcher (GT5Launcher.exe in the install folder) saves its settings in settings.bat; they win
 REM over the lines above. Without the launcher there's no settings.bat and the lines above count.
 if exist "%HERE%settings.bat" call "%HERE%settings.bat"
+REM LAN play (the launcher's LAN play page, or these lines in settings.bat): GT5_LAN=1 and this PC's address
+REM in GT5_LAN_IP. The game's network then opens on that address only, the game starts in its LAN mode
+REM (Online Race > LAN Battle), signed in with the local profile so that players see each other's names,
+REM and the other PCs' addresses in GT5_LAN_PEERS (commas between them) also get the search for rooms. The
+REM name is GT5_LAN_ID (the launcher makes it from the player name and the address's last number), else
+REM Player-<that number>. Nothing goes to the internet. Without an address nothing of this is set.
+if not "%GT5_LAN%"=="1" goto lan_set
+if "%GT5_LAN_IP%"=="" goto lan_set
+set "PS3_NET_ONLINE=1"
+set "PS3_NET_BIND_IP=%GT5_LAN_IP%"
+set "PS3_NET_PEERS=%GT5_LAN_PEERS%"
+set "PS3_NP_SIGNED_IN=1"
+if not "%GT5_LAN_ID%"=="" set "PS3_NP_ONLINE_ID=%GT5_LAN_ID%"
+if "%PS3_NP_ONLINE_ID%"=="" for /f "tokens=4 delims=." %%N in ("%GT5_LAN_IP%") do set "PS3_NP_ONLINE_ID=Player-%%N"
+if "%PS3_ARGV%"=="" (set "PS3_ARGV=lanmode") else (set "PS3_ARGV=%PS3_ARGV%;lanmode")
+:lan_set
 REM Renderer: DirectX 12 unless GT5_RENDERER=vulkan (Display > Renderer in the launcher or the F1 menu).
 REM Vulkan is built in at install and by updates (then build\SDL2.dll is there).
 if /i not "%GT5_RENDERER%"=="vulkan" goto renderer_set

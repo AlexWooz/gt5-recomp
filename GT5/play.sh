@@ -67,6 +67,23 @@ export PS3_SKIP_INTRO=1
 # export PS3_KEYS="cross:W,square:Space,l2:Q,r2:E,circle:LAlt"
 # Your own settings, one "export NAME=value" per line, win over the lines above.
 [ -f "$HERE/settings.sh" ] && . "$HERE/settings.sh"
+# LAN play: GT5_LAN=1 and this PC's address in GT5_LAN_IP (export both in settings.sh). The game's network then
+# opens on that address only, the game starts in its LAN mode (Online Race > LAN Battle), signed in with the
+# local profile so that players see each other's names, and the other PCs' addresses in GT5_LAN_PEERS (commas
+# between them) also get the search for rooms. The name: GT5_LAN_ID, else PS3_USER_NAME's letters, digits, - and
+# _ plus "-" and the address's last number. Nothing goes to the internet.
+# A room hosted on Linux is found by the PCs that have its address in GT5_LAN_PEERS.
+if [ "${GT5_LAN:-}" = "1" ] && [ -n "${GT5_LAN_IP:-}" ]; then
+    export PS3_NET_ONLINE=1 PS3_NET_BIND_IP="$GT5_LAN_IP" PS3_NET_PEERS="${GT5_LAN_PEERS:-}" PS3_NP_SIGNED_IN=1
+    if [ -z "${GT5_LAN_ID:-}" ] && [ -z "${PS3_NP_ONLINE_ID:-}" ]; then
+        n="$(printf '%s' "${PS3_USER_NAME:-}" | tr -cd 'A-Za-z0-9_-')"
+        case "$n" in [A-Za-z]*) ;; *) n="Player$n";; esac
+        last="${GT5_LAN_IP##*.}"
+        GT5_LAN_ID="$(printf '%s' "$n" | cut -c1-$((15 - ${#last})))-$last"
+    fi
+    [ -n "${GT5_LAN_ID:-}" ] && export PS3_NP_ONLINE_ID="$GT5_LAN_ID"
+    export PS3_ARGV="${PS3_ARGV:+$PS3_ARGV;}lanmode"
+fi
 
 mkdir -p "$HERE/hdd0" "$HERE/hdd1" "$HERE/logs" "$HERE/shadercache"
 cd "$HERE" || exit 1

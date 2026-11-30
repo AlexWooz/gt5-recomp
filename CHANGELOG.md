@@ -9,6 +9,15 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 30 Nov 2026
 
+🏷️ Released as **v0.1.141**
+
+🌐 **LAN play: race other PCs on your network** (update 2.11 with the GT5 Master Mod)
+- GT5's online servers are gone, but the game still has its LAN mode, and the Master Mod puts it on the menu: **Online Race > LAN Battle**. One PC makes a room (Create New > OK), the others see it in the list and join, everyone presses Go to Track and the host starts the race. No server and no sign-in to anything: one game hosts and the others find it on the network.
+- Turn it on in the launcher's new **LAN play** page: tick *Play on a local network*, give yourself a name and pick this PC's network. *Other PCs* is only for networks where the rooms don't show up by themselves (some VPNs). The page is greyed until the game is at update 2.11 with the Master Mod (*Help > GT5 Master Mod* does both). Windows may ask once whether the game may use the network: allow it.
+- Names show with the last number of the PC's address, like `Jess-23`: the game tells players apart by name, and two PCs with the same name would count as one player.
+- With LAN play off, nothing changes: no network code runs. With it on, the game only talks to the network you picked: it never looks up or contacts the game's old servers.
+- Tried so far with two copies of the game on one PC only (host, find, join, track, race start, leaving a race back to the room). Not tried: two real PCs, three or more players, finishing a race, Linux. Voice chat and text chat don't work (don't open the chat: it freezes the game), nor rankings or anything else that needed the servers; play over the internet needs a VPN that puts the PCs on one network. If you try it with a friend, [tell us how it went](https://github.com/MormonFTP-hub/gt5-recomp/issues/new?template=1-tried-it.yml).
+
 🏷️ Released as **v0.1.140**
 
 🌲 **Softer edges on fences and tree leaves** (thanks cilliersprins)

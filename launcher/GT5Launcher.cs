@@ -31,6 +31,8 @@ namespace Gt5Launcher
     static class Program
     {
         [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+        // --screenshot: the pages are pictures for the README; nothing of this PC (its network address) goes in them.
+        public static bool Screenshot;
 
         [STAThread]
         static void Main(string[] args)
@@ -48,6 +50,7 @@ namespace Gt5Launcher
                 // Every page as a PNG in the given folder (for the README and for testing), then exit.
                 // A third argument "online" checks GitHub first, to show the Updates page filled in.
                 bool online = args.Length > 2 && args[2] == "online";
+                Screenshot = true;
                 var f = new LauncherForm(!online);
                 f.StartPosition = FormStartPosition.Manual; f.Location = new Point(-4000, -4000);
                 f.Show(); Application.DoEvents();
@@ -371,6 +374,18 @@ namespace Gt5Launcher
             { "speed", new[] { "Frame rate", "帧率" } },
             { "intro", new[] { "Skip the opening movie", "跳过开场动画" } },
             { "intro.help", new[] { "", "" } },
+            // LAN play (BuildLanPage): two or more PCs on one network race each other (the Master Mod's LAN Battle).
+            { "nav.lan", new[] { "LAN play", "局域网对战" } },
+            { "lan.on", new[] { "Play on a local network", "在局域网中对战" } },
+            { "lan.on.help", new[] { "Race other PCs on the same network: in the game, Online Race > LAN Battle.", "与同一网络中的其他电脑比赛：在游戏中选择 Online Race > LAN Battle。" } },
+            { "lan.need", new[] { "Needs game update 2.11 with the Master Mod (Help > GT5 Master Mod).", "需要游戏更新 2.11 和 Master Mod（帮助 > GT5 Master Mod）。" } },
+            { "lan.name.help", new[] { "The others see it in the room with the last number of this PC's address, like Jess-23. Letters A-Z, digits, - and _ only.", "其他人在房间里会看到这个名字，后面加上这台电脑地址的最后一个数字，例如 Jess-23。只能使用英文字母、数字、- 和 _。" } },
+            { "lan.ip", new[] { "This PC", "这台电脑" } },
+            { "lan.ip.help", new[] { "The network the other PCs are on. Give them this address.", "其他电脑所在的网络。把这个地址告诉他们。" } },
+            { "lan.ip.none", new[] { "No network found", "未找到网络" } },
+            { "lan.peers", new[] { "Other PCs", "其他电脑" } },
+            { "lan.peers.help", new[] { "Their addresses, when their rooms don't show up. Separate them with commas.", "如果看不到他们的房间，在这里填写他们的地址，用逗号分隔。" } },
+            { "lan.fw", new[] { "Windows may ask once whether the game may use the network: allow it.", "Windows 可能会询问一次是否允许游戏使用网络：请允许。" } },
             { "uname", new[] { "Player name", "玩家名称" } },
             { "uname.help", new[] { "The name the game shows on GT Life and beside the other drivers in a race, up to 16 characters. Empty: User. Used from the next start of the game.",
                                     "游戏在 GT Life 和比赛中与其他车手并列显示的名字，最多 16 个字符。留空为 User。下次启动游戏时生效。" } },
@@ -758,6 +773,8 @@ namespace Gt5Launcher
             new[] { "PS3_COCKPIT_FOV", "" }, new[] { "PS3_COCKPIT_SEAT", "" }, new[] { "PS3_COCKPIT_HEIGHT", "" },
             new[] { "PS3_COCKPIT_HEAD", "" }, new[] { "PS3_COCKPIT_LEVEL", "" }, new[] { "PS3_COCKPIT_LOOK", "" },
             new[] { "PS3_OUTSIDE_FOV", "" }, new[] { "PS3_USER_NAME", "" },
+            // LAN play (BuildLanPage; play.bat turns them into the game's network settings).
+            new[] { "GT5_LAN", "" }, new[] { "GT5_LAN_IP", "" }, new[] { "GT5_LAN_PEERS", "" }, new[] { "GT5_LAN_ID", "" },
         };
         // True when there was no settings.bat yet: the launcher's first start on this install.
         public bool Fresh;
@@ -2944,7 +2961,7 @@ namespace Gt5Launcher
             header.Resize += delegate { PlaceHeaderRight(header); };
 
             var nav = new Panel { Dock = DockStyle.Left, Width = 180, BackColor = Look.Nav, Padding = new Padding(0, 8, 0, 0) };
-            string[] names = { "nav.play", "nav.display", "nav.controls", "nav.game", "nav.updates", "nav.help" };
+            string[] names = { "nav.play", "nav.display", "nav.controls", "nav.game", "nav.lan", "nav.updates", "nav.help" };
             int y = 10;
             foreach (var n in names)
             {
@@ -2970,6 +2987,7 @@ namespace Gt5Launcher
             pages["nav.display"] = BuildDisplayPage();
             pages["nav.controls"] = BuildControlsPage();
             pages["nav.game"] = BuildGamePage();
+            pages["nav.lan"] = BuildLanPage();
             pages["nav.updates"] = BuildUpdatesPage();
             pages["nav.help"] = BuildHelpPage();
             foreach (var p in pages.Values)
@@ -3044,6 +3062,8 @@ namespace Gt5Launcher
         // Vulkan chosen (and in this gt5.exe): its row is greyed for each setting it does nothing with yet.
         bool RowOff(string key)
         {
+            // LAN play's rows are greyed unless the game is at 2.11 with the Master Mod (lanReady, BuildLanPage).
+            if (key != null && Array.IndexOf(LanRows, key) >= 0 && !lanReady) return true;
             return key != null && VulkanChosen() && Array.IndexOf(VulkanLacks, key) >= 0;
         }
         bool VulkanChosen() { return S.Get("GT5_RENDERER") == "vulkan" && VulkanBuilt(); }
@@ -3179,6 +3199,10 @@ namespace Gt5Launcher
                 kv.Value.ForeColor = on ? Color.White : Look.Dim;
                 kv.Value.Font = Look.F(11f, on ? FontStyle.Bold : FontStyle.Regular);
             }
+            // LAN play: the Master Mod may have come or gone since the page was made (Help > GT5 Master Mod): the pages
+            // again, as for a change of language.
+            if (key == "nav.lan" && IsHandleCreated && MasterModInstalled() != lanReady)
+                BeginInvoke((MethodInvoker)delegate { string pg = page; Build(); ShowPage(pg); });
         }
 
         // -- page helpers --
@@ -3337,7 +3361,8 @@ namespace Gt5Launcher
             return y;
         }
         // A line of text, saved as typed (without quotes, which settings.bat can't hold, or control characters).
-        int AddText(Panel p, string labelKey, string helpKey, string key, int maxChars, int y)
+        // rowKey: the row's own name when the same setting has a row on another page too (Player name on LAN play).
+        int AddText(Panel p, string labelKey, string helpKey, string key, int maxChars, int y, string rowKey = null)
         {
             int c0 = p.Controls.Count, y0 = y;
             p.Controls.Add(new Label { Text = T.Get(labelKey), AutoSize = true, Location = new Point(0, y + 4), ForeColor = Look.Text });
@@ -3360,7 +3385,7 @@ namespace Gt5Launcher
             p.Controls.Add(t);
             y += 34;
             y = helpKey != null ? AddHelp(p, T.Get(helpKey), y - 2, 250) : y + 6;
-            RowControls(key, p, c0, y0, y);
+            RowControls(rowKey ?? key, p, c0, y0, y);
             return y;
         }
         int AddCheck(Panel p, string labelKey, string helpKey, string key, string onValue, int y)
@@ -3796,6 +3821,106 @@ namespace Gt5Launcher
             y = AddCheck(p, "hide", null, "GT5_LAUNCHER_HIDE", "1", y);
             y = AddCheck(p, "autocheck", null, "GT5_LAUNCHER_AUTOCHECK", "1", y);
             return p;
+        }
+
+        // LAN play: this PC races others on one network, in the Master Mod's LAN Battle (Online Race on the game's top
+        // menu). play.bat turns GT5_LAN, GT5_LAN_IP, GT5_LAN_PEERS and GT5_LAN_ID into the game's network settings
+        // (PS3_NET_*, signed in as PS3_NP_ONLINE_ID: the name players see, the lanmode argument). The game tells players
+        // apart by that id alone, so GT5_LAN_ID carries the address's last number. Only for the game at 2.11 with the Master
+        // Mod needs 2.11 exactly, and the version can't change while a mod is installed, so the mod's list in the game's
+        // update data (USRDIR\mod_installed.txt, the same list Help > GT5 Master Mod reads) says both.
+        static readonly string[] LanRows = { "GT5_LAN", "lan.name", "GT5_LAN_IP", "GT5_LAN_PEERS" };
+        bool lanReady;
+        Panel BuildLanPage()
+        {
+            var p = NewPage(); int y = 0;
+            lanReady = MasterModInstalled();
+            y = AddHeading(p, T.Get("nav.lan"), y);
+            if (!lanReady) y = AddHelp(p, T.Get("lan.need"), y, 0) + 4;
+            int c0 = p.Controls.Count;
+            y = AddCheck(p, "lan.on", "lan.on.help", "GT5_LAN", "1", y);
+            // Turned on: an address at once, so that play.bat started by itself has one too.
+            for (int i = c0; i < p.Controls.Count; i++)
+            {
+                var box = p.Controls[i] as CheckBox;
+                if (box != null) box.CheckedChanged += delegate { if (comboQuiet) return; PrepareLan(); SaveQuiet(); };
+            }
+            y = AddText(p, "uname", "lan.name.help", "PS3_USER_NAME", 16, y + 4, "lan.name");
+            y = AddCombo(p, "lan.ip", "lan.ip.help", "GT5_LAN_IP", LanAddressChoices(), y);
+            y = AddText(p, "lan.peers", "lan.peers.help", "GT5_LAN_PEERS", 160, y);
+            AddHelp(p, T.Get("lan.fw"), y + 6, 0);
+            return p;
+        }
+
+        bool MasterModInstalled()
+        {
+            try
+            {
+                string games = Path.Combine(P.Gt5, "hdd0", "game");
+                if (!Directory.Exists(games)) return false;
+                foreach (string g in Directory.GetDirectories(games))
+                {
+                    string f = Path.Combine(g, "USRDIR", "mod_installed.txt");
+                    if (!File.Exists(f)) continue;
+                    foreach (string l in File.ReadAllLines(f))
+                        if (l.StartsWith("mod:") && l.IndexOf("Master_Mod_", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        // This PC's networks: every adapter that is up, with its IPv4 addresses (not loopback, not the 169.254 ones
+        // Windows gives itself when nothing answered). The screenshot pages show an example address instead of this PC's.
+        Choice[] LanAddressChoices()
+        {
+            var list = new List<Choice>();
+            if (Program.Screenshot) { list.Add(new Choice("192.0.2.10", "Ethernet  192.0.2.10")); return list.ToArray(); }
+            try
+            {
+                foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+                    foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        var a = ua.Address;
+                        if (a.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                        byte[] b = a.GetAddressBytes();
+                        if (b[0] == 127 || (b[0] == 169 && b[1] == 254)) continue;
+                        list.Add(new Choice(a.ToString(), ni.Name + "  " + a));
+                    }
+                }
+            }
+            catch { }
+            if (list.Count == 0) list.Add(new Choice("", T.Get("lan.ip.none")));
+            return list.ToArray();
+        }
+
+        // Before Play with LAN play on: an address when none is chosen yet (the first network), and the player's id on the
+        // network (GT5_LAN_ID, play.bat's PS3_NP_ONLINE_ID): the name in the letters an id may have, made different for
+        // each PC by the address's last number. Changes are saved by Play.
+        void PrepareLan()
+        {
+            if (S.Get("GT5_LAN") != "1") return;
+            // The Master Mod removed (or the game at another version) since LAN play was turned on: off, as the page shows it.
+            if (!MasterModInstalled()) { S.Set("GT5_LAN", ""); return; }
+            // No address yet, or the one chosen is gone (the router gave this PC another): the only network there is.
+            string ip = S.Get("GT5_LAN_IP");
+            var nets = new List<string>();
+            foreach (var c in LanAddressChoices()) if (c.Value != "") nets.Add(c.Value);
+            if (!nets.Contains(ip) && (ip == "" || nets.Count == 1) && nets.Count > 0) { ip = nets[0]; S.Set("GT5_LAN_IP", ip); }
+            if (ip == "") return;
+            var sb = new StringBuilder();
+            foreach (char ch in S.Get("PS3_USER_NAME"))
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') sb.Append(ch);
+            string name = sb.ToString();
+            if (name.Length == 0 || !char.IsLetter(name[0])) name = "Player" + name;
+            string last = ip.Substring(ip.LastIndexOf('.') + 1);
+            int n;
+            if (last.Length > 3 || !int.TryParse(last, out n)) last = "0";
+            if (name.Length > 16 - 1 - last.Length) name = name.Substring(0, 16 - 1 - last.Length);
+            S.Set("GT5_LAN_ID", name + "-" + last);
         }
 
         List<ModInfo> LoadMods()
@@ -4888,6 +5013,8 @@ namespace Gt5Launcher
                 }, null);
                 return;
             }
+            // LAN play's address and id (PrepareLan), saved with the rest just below.
+            PrepareLan();
             // Every change was written when it was made; this only catches one the file couldn't take then (it was open).
             SaveQuiet();
             // The shaders first (gt5.exe --prepare-shaders): after an update, everything this PC has drawn is made again
