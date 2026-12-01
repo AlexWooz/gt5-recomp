@@ -323,6 +323,8 @@ namespace Gt5Launcher
             { "cpu.ask", new[] { "Build the game for this PC?", "为这台电脑构建游戏？" } },
             { "cpu.text", new[] { "This copy of the game was built on a PC with another processor. Update now builds it for this one; it takes a while, like the first install. Saves and settings stay.", "此游戏副本是在另一种处理器的电脑上构建的。“立即更新”会为这台电脑重新构建，与首次安装一样需要一些时间。存档和设置会保留。" } },
             { "cpu.old", new[] { "This PC's processor is too old for the game.", "这台电脑的处理器太旧，无法运行本游戏。" } },
+            // The last update was stopped before the game was built (update.ps1's note .gt5\build-pending.txt).
+            { "upd.unfinished", new[] { "The last update didn't finish: Update now completes it.", "上次更新没有完成：点击“立即更新”即可完成。" } },
             { "version", new[] { "Version", "版本" } },
             { "devbuild", new[] { "development build", "开发版本" } },
             // Display. The rows say what the game's own menu says (ps3recomp runtime\settings\gt5_settings_table.h).
@@ -2886,6 +2888,7 @@ namespace Gt5Launcher
                 string rt = Environment.GetEnvironmentVariable("GT5_LAUNCHER_REPORT_TEST") ?? "";
                 // (Once shown, as after a real run: the strip places its buttons only in a window on the screen.)
                 if (rt == "cpu" || rt == "cpuold") { bool again = rt == "cpu"; Shown += delegate { CpuNeedsBuild(again ? 1 : 2, again); }; rt = ""; }
+                else if (BuildPending(P)) UpdateUnfinished();
                 else { int cpu = ProblemReport.CpuRefused(P); if (cpu != 0) CpuNeedsBuild(cpu, false); }
                 if (rt != "") ShowReportLine(new RunVerdict { Kind = rt == "freeze" ? RunEnd.Freeze : rt == "nostart" ? RunEnd.NoStart : RunEnd.Crash });
                 if (rt == "saved") { repSaved = true; repSave.Visible = false; SetReportText("rep.saved"); }
@@ -4024,8 +4027,20 @@ namespace Gt5Launcher
             if (ask) strip.Ask("cpu.ask", "cpu.text", "upd.now", "ask.notnow", delegate { if (!GameRunning() && !running) RunUpdate(null); }, null);
         }
 
+        // The last update was stopped while it converted or built the game (the window closed, the PC went off, a build
+        // error): the folder already carries the new version's name, with the old game in it. update.ps1 leaves a note
+        // (.gt5\build-pending.txt) from the start of that work until the build is done; while it is there, Update now
+        // stays on and finishes the job.
+        static bool BuildPending(Paths p) { try { return File.Exists(Path.Combine(p.Root, ".gt5", "build-pending.txt")); } catch { return false; } }
+        void UpdateUnfinished()
+        {
+            cpuBuild = true;
+            status.Text = T.Get("upd.unfinished");
+            SetUpdateButton(latestTag != "" && Newer(latestTag, P.InstalledVersion()));
+        }
+
         // Update now is the blue button to press only when a newer release is there (or the game has to be built for
-        // this PC's processor, CpuNeedsBuild); otherwise it is greyed. On a test build it always takes the copy back to
+        // this PC's processor, CpuNeedsBuild, or the last update didn't finish, UpdateUnfinished); otherwise it is greyed. On a test build it always takes the copy back to
         // the release: "Back to the release" while no newer release is out.
         void SetUpdateButton(bool newer)
         {
@@ -5373,6 +5388,13 @@ namespace Gt5Launcher
                 try
                 {
                     string err = Path.Combine(P.Logs, "play.err");
+                    // The last update didn't finish building the game: say so and keep Update now on (no report line
+                    // for a run of the old game in between).
+                    if (BuildPending(P))
+                    {
+                        if (!GameRunning()) BeginInvoke((MethodInvoker)delegate { if (!running) UpdateUnfinished(); });
+                        return;
+                    }
                     // The last start stopped because the game was built for another processor: no report line, the words
                     // and Update now instead (asked right after that start; here only said).
                     int cpu = ProblemReport.CpuRefused(P);

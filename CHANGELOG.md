@@ -9,6 +9,13 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 30 Nov 2026
 
+🏷️ Released as **v0.1.143**
+
+🔁 **An update that was stopped half-way finishes on the next try**
+- If an update was stopped while it was building the game (its window closed, the PC switched off, a build error), the folder already carried the new version's name with the old game still in it, and the next update said "Already on" and did nothing. An update now leaves itself a note while it converts and builds; the next update, or **Update now** in the launcher (which stays lit until then), finishes the job. v0.1.142 rebuilds the whole game, which takes long enough for this to happen.
+- If your update to v0.1.142 was cut short, updating to this version puts it right.
+- Checked on Europe 2.11 with a copy in that state: the update said it was finishing and started building, and after being stopped by force in the middle of the build its note was still there for the next try. Not run through to the end of that build, and the launcher's line for it was only compiled, not seen in a real run.
+
 🏷️ Released as **v0.1.142**
 
 🧓 **Older processors: the game is built for processors without AVX2**

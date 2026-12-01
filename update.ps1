@@ -100,6 +100,12 @@ function Test-OtherCpuBuild {
         return [bool](Get-Content -LiteralPath $err -TotalCount 20 | Where-Object { $_ -match '^\[cpu\] built for \S+; this processor lacks .*built again' })
     } catch { return $false }
 }
+# An update that was stopped while it converted or built the game (the window closed, the PC went off, a build
+# error) has already switched this folder to the new version, so the next one said "Already on ..." and the old game
+# stayed. From the moment the converting and building start until the build is done there is a note in
+# .gt5\build-pending.txt; while it is there, an update finishes the job even on the same version (and the launcher
+# keeps Update now on).
+$pendingFile = Join-Path $state "build-pending.txt"
 
 # -Here (setup.ps1's step) also works in a ZIP download; switching versions needs a git clone.
 if (-not $Here -and -not (Test-Path (Join-Path $base ".git"))) {
@@ -201,7 +207,8 @@ if (-not $Here -and -not $AfterSwitch) {
         Pop-Location
     }
     $otherCpu = -not $NoBuild -and (Test-OtherCpuBuild)
-    if ($targetCommit -eq (git -C $base rev-parse HEAD) -and -not $Force -and -not $staleLift -and -not $otherCpu -and (Test-Path (Join-Path $state "applied.patch"))) {
+    $unfinished = -not $NoBuild -and (Test-Path -LiteralPath $pendingFile)
+    if ($targetCommit -eq (git -C $base rev-parse HEAD) -and -not $Force -and -not $staleLift -and -not $otherCpu -and -not $unfinished -and (Test-Path (Join-Path $state "applied.patch"))) {
         # Parts next to the game that an earlier updater did not know how to add (it brought this version in
         # with its own, older steps): added now, so nothing waits for the next version. Never a stop.
         $addCommonNow = Join-Path $gt5 "scripts\addon_common.ps1"
@@ -223,6 +230,7 @@ if (-not $Here -and -not $AfterSwitch) {
         Write-Host "Already on $label."
         Finish 0
     }
+    if ($unfinished) { Write-Host "The last update stopped before the game was built: finishing it now." }
     if ($otherCpu) { Write-Host "The game was built on a PC with another processor: building it for this one." }
     if ($staleLift) { Write-Host "The game's executable changed (a game update was installed): converting and building the game for it." }
     elseif ($targetCommit -eq (git -C $base rev-parse HEAD)) { Write-Host "Reinstalling $label" }
@@ -379,6 +387,7 @@ if (Test-Path -LiteralPath $pcCheck) {
     $pcNote = Use-GoodProcessors -Base $base -Py $py
     if ($pcNote) { Write-Host $pcNote -ForegroundColor Yellow }
 }
+try { Set-Content -LiteralPath $pendingFile -Value "$label" -Encoding ascii } catch { }   # until the build below is done
 Push-Location $gt5
 & $py "scripts\lift_stamp.py" --check
 if ($LASTEXITCODE -ne 0 -or $Force) {
@@ -435,6 +444,7 @@ if ($built -ne 0 -and $addOns -and (Test-VulkanInBuild)) {
 }
 Pop-Location
 if ($built -ne 0) { Fail "the build failed (see the messages above). The previous game is in GT5\build\gt5.previous.exe." }
+Remove-Item -LiteralPath $pendingFile -Force -ErrorAction SilentlyContinue
 # The add-ons follow the game: their small plug-ins are built for one version of it, so they are built again
 # now. AMD FSR 3, which needs no agreement, always (added when it is missing); NVIDIA DLSS on an NVIDIA RTX card
 # when it is there or the installer showed its licence by the Install button (.gt5\installer-licences.txt).

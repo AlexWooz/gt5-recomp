@@ -135,6 +135,7 @@ performance matters more than the graphics card.
 
 The last few days; the full history since 1 November is in [CHANGELOG.md](CHANGELOG.md).
 
+- **30 Nov 2026 (after that):** an update that was stopped while it built the game finishes on the next try instead of saying "Already on" (v0.1.143).
 - **30 Nov 2026 (late night):** the game is built for the PC's own processor, so ones without AVX2 (down to SSE4.2) can run it, more slowly; the last helper-processor routines that could fall back to the interpreter are converted code. This update converts and compiles the whole game once. No real processor without AVX2 has tried it yet (v0.1.142).
 - **30 Nov 2026 (night):** LAN play on update 2.11 with the GT5 Master Mod: a new launcher page, then Online Race > LAN Battle in the game. Tried with two copies on one PC; two real PCs not yet (v0.1.141).
 - **30 Nov 2026 (evening):** softer edges on fences and tree leaves in the 720p mode and when Resolution is at least twice a 16:9 window (#64) (v0.1.140).
