@@ -554,10 +554,19 @@ function Get-Download([string]$url, [string]$file, [long]$size, [string]$what) {
     }
     if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
         $code = Invoke-Tool "curl.exe" @("-sSL", "--fail", "--retry", "3", "-o", $file, $url) -OnTick $tick
+        if ($code -eq 35) {
+            # curl couldn't reach the certificate's revocation server ("CRYPT_E_REVOCATION_OFFLINE", #76: some
+            # networks block it). Every download here is checked against its SHA-256 afterwards.
+            Say "  Trying again without the certificate revocation check (the download is still checked by its SHA-256)."
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+            $code = Invoke-Tool "curl.exe" @("-sSL", "--fail", "--retry", "3", "--ssl-no-revoke", "-o", $file, $url) -OnTick $tick
+        }
         if ($code -ne 0) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
-    } else {
+    }
+    if (-not (Test-Path -LiteralPath $file)) {
+        # No curl, or it failed: Windows' own download, which also goes through the PC's proxy settings.
         Set-Pct -1
-        try { Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing -ErrorAction Stop } catch { Say "  $($_.Exception.Message)" }
+        try { $ProgressPreference = "SilentlyContinue"; Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing -ErrorAction Stop } catch { Say "  $($_.Exception.Message)" }
     }
     return (Test-Path -LiteralPath $file)
 }

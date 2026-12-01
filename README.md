@@ -403,7 +403,9 @@ Please don't ask for builds or share them. The [installer](#install) builds it f
 <a id="slow-pc"></a>
 **Q: It's slow on my PC or laptop.**
 
-On most PCs the CPU sets the pace, so lower graphics settings rarely help. The launcher's **Speed: 30 fps**
+On most PCs the CPU sets the pace, so lower graphics settings rarely help. In races with many cars,
+**Car detail** at 50 % (F1 menu, Performance page) takes work off the CPU: on one 6-core processor a
+16-car race went from 19 to 39 fps. The launcher's **Speed: 30 fps**
 helps only when the graphics card is the limit. On a laptop, plug it in and set Windows' power mode to
 *Best performance* (and the maker's performance mode): a tester's laptop CPU was held at 2.9 GHz instead of
 4.2 by its power limit. On a CPU with few cores the race itself keeps real time: when it falls behind, its

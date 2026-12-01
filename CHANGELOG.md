@@ -7,13 +7,24 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 > or repeated frames (fixed on 4 Nov and 9 Nov), so treat them as rough before-and-after comparisons.
 > From 9 Nov on, numbers are the game's own frames.
 
+## 1 Dec 2026
+
+🏷️ Released as **v0.1.146**
+
+🛠️ **The installer gets past "CRYPT_E_REVOCATION_OFFLINE"** (thanks maxtron11-sudo, [#76](https://github.com/MormonFTP-hub/gt5-recomp/issues/76))
+- On some networks Windows can't reach the server that says whether a website's certificate was withdrawn, and curl, which the installer uses for its downloads, then stopped with `CRYPT_E_REVOCATION_OFFLINE` ("Downloading Git ... failed"). The installer and the compiler tools download (`get-toolchain.ps1`) now try once more without that check, and after that with Windows' own download, which also follows the PC's proxy settings. Every file is still checked against its SHA-256 before it is used.
+- If the installer stopped there for you, download [GT5-Installer.bat](https://github.com/MormonFTP-hub/gt5-recomp/releases/latest/download/GT5-Installer.bat) again and run it: it carries on from where it stopped.
+- Checked against a test site whose certificate fails curl's revocation check with the same error code (a withdrawn certificate): both downloads stopped there before and get the file now. Not tried on a network that blocks the check.
+
+📝 **Car detail measured on a processor that sets the frame rate** (thanks JohnnyGusta): the same 16-car race on a Ryzen 5 7600X3D went from 19 fps as in the game to 39 fps at 50 % (numbers in the 30 Nov entry below).
+
 ## 30 Nov 2026
 
 🏷️ Released as **v0.1.145**
 
 🚗 **Car detail: simpler far cars for a busy processor** (thanks JohnnyGusta)
 - GT5 picks each car's detail from how big the car looks on screen: cars further away are drawn with simpler models. That is why a wider outside view made one 16-car race run much faster on a 6-core processor (22 to 39 fps at +40°): every car looked smaller. The new **Car detail** setting (F1 menu, Performance page, or `PS3_CAR_DETAIL` in `settings.bat`) moves that switch without changing the view: at 50 % the cars switch to their simpler models at half the game's distance, at 200 % at twice the distance (25 to 400). The track and the view are left as they are, and "As in the game" (the default) changes nothing.
-- Measured on Europe 1.00 at the start of a 12-car race, switching between 100 % and 35 % every 12 seconds in one run: about 11 % less processor time at 35 % (5.6 against 6.3 cores busy), at the same frame rate on this PC. On the paused start, the car ahead switched to its simpler model at 35 % and nothing else in the picture changed. How much it gains on a processor that limits the frame rate is not measured yet: if yours does, [tell us](https://github.com/MormonFTP-hub/gt5-recomp/issues/new?template=1-tried-it.yml).
+- Measured on Europe 1.00 at the start of a 12-car race, switching between 100 % and 35 % every 12 seconds in one run: about 11 % less processor time at 35 % (5.6 against 6.3 cores busy), at the same frame rate on this PC. On the paused start, the car ahead switched to its simpler model at 35 % and nothing else in the picture changed. On a Ryzen 5 7600X3D, where the processor sets the frame rate (JohnnyGusta, 1 Dec: Europe 1.00, the same 16-car race each time with the field ahead), the race's median went from 19 fps as in the game to 31 at 70 %, 39 at 50 % and 41 at 35 %.
 - At low settings the simpler models show closer to the camera; below about 35 % your own car in the chase view may lose some parts. Replays and Photo Mode follow the setting too. Found the same way on Asia 1.00 and 2.01 and Europe 2.11 and 2.17 by reading their code; not run there, and not on a US disc.
 
 🏷️ Released as **v0.1.144**

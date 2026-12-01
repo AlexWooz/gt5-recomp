@@ -151,7 +151,17 @@ function Get-Pinned([string]$key) {
     Write-Host "            downloading $($p.Name) ($($p.MB) MB)..."
     if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
         & curl.exe -L --fail --retry 3 --progress-bar -o $file $p.Url
-    } else {
+        if ($LASTEXITCODE -eq 35) {
+            # curl couldn't reach the certificate's revocation server ("CRYPT_E_REVOCATION_OFFLINE", #76: some
+            # networks block it). The file is checked against its SHA-256 below either way.
+            Write-Host "            trying again without the certificate revocation check (still checked by its SHA-256)..."
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+            & curl.exe -L --fail --retry 3 --progress-bar --ssl-no-revoke -o $file $p.Url
+        }
+        if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+    }
+    if (-not (Test-Path -LiteralPath $file)) {
+        # No curl, or it failed: Windows' own download, which also goes through the PC's proxy settings.
         try {
             $ProgressPreference = "SilentlyContinue"
             Invoke-WebRequest -Uri $p.Url -OutFile $file -UseBasicParsing -ErrorAction Stop
