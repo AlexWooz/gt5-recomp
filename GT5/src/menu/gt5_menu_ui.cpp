@@ -28,6 +28,8 @@ extern "C" int gt5_freecam_found(void);
 extern "C" int gt5_outside_fov_found(void);
 // [csteady] GT5/src/gt5_cockpit.cpp
 extern "C" int gt5_cockpit_steady_found(void);
+// [carlod] GT5/src/gt5_carlod.cpp
+extern "C" int gt5_car_detail_found(void);
 
 namespace gt5m {
 
@@ -64,6 +66,21 @@ const gt5_setting_def k_outside_fov_row = {
     "Bumper, roof and chase views. The cockpit view has its own row.",
     "保险杠、车顶和追尾视角。车内视角另有设置。",
     NULL, NULL, 0, 0, 0, 0, NULL, k_ch_outside_fov, (int)(sizeof k_ch_outside_fov / sizeof k_ch_outside_fov[0]) };
+
+// [carlod] Car detail: how far away the cars switch to their simpler models, last on the Performance page. Not
+// in the settings registry: PS3_CAR_DETAIL in settings.bat, read by gt5_carlod.cpp at once. Shown only when the
+// executable has the cars' render calls and level-of-detail numbers it needs.
+const gt5_choice k_ch_car_detail[] = {
+    { "",    "As in the game", "游戏原样", 0 },
+    { "200", "200 % (more detail)", "200 %（更多细节）", 0 }, { "140", "140 %", NULL, 0 },
+    { "70",  "70 %", NULL, 0 }, { "50", "50 % (faster)", "50 %（更快）", 0 }, { "35", "35 %", NULL, 0 },
+};
+const gt5_setting_def k_car_detail_row = {
+    "PS3_CAR_DETAIL", GT5_SET_CHOICE, GT5_APPLY_LIVE, GT5_PAGE_PERFORMANCE, 0, "",
+    "Car detail", "车辆细节",
+    "How far away cars switch to simpler models. Lower: simpler cars sooner, less work for the processor.",
+    "车辆切换为简化模型的距离。越低：车辆越早简化，处理器负担越小。",
+    NULL, NULL, 0, 0, 0, 0, NULL, k_ch_car_detail, (int)(sizeof k_ch_car_detail / sizeof k_ch_car_detail[0]) };
 
 // [csteady] The cockpit view's head movement and level horizon, under its seat height on the Game page.
 // Not in the settings registry: PS3_COCKPIT_HEAD and PS3_COCKPIT_LEVEL in settings.bat, read by
@@ -830,6 +847,8 @@ void settings_page(int page, const PadEdges& pad)
     }
     if (page == GT5_PAGE_GAME && gt5_freecam_found())        // [freecam]
         for (const gt5_setting_def& d : k_freecam_rows) setting_row(&d, pad);
+    if (page == GT5_PAGE_PERFORMANCE && gt5_car_detail_found())   // [carlod]
+        setting_row(&k_car_detail_row, pad);
     pending_note();
 }
 

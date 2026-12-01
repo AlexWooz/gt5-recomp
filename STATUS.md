@@ -135,6 +135,7 @@ performance matters more than the graphics card.
 
 The last few days; the full history since 1 November is in [CHANGELOG.md](CHANGELOG.md).
 
+- **30 Nov 2026 (latest):** a Car detail setting (F1 menu, Performance) makes far cars switch to their simpler models sooner, for less processor work in big races (v0.1.145).
 - **30 Nov 2026 (last):** with the Xbox button symbols, Photo Mode and Photo Travel show Xbox buttons too (#69) (v0.1.144).
 - **30 Nov 2026 (after that):** an update that was stopped while it built the game finishes on the next try instead of saying "Already on" (v0.1.143).
 - **30 Nov 2026 (late night):** the game is built for the PC's own processor, so ones without AVX2 (down to SSE4.2) can run it, more slowly; the last helper-processor routines that could fall back to the interpreter are converted code. This update converts and compiles the whole game once. No real processor without AVX2 has tried it yet (v0.1.142).

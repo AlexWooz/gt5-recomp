@@ -6,6 +6,7 @@ the launcher's Updates page shows the newest one's notes.
 
 | Version | Date | What changed |
 |---|---|---|
+| [v0.1.145](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.145) | 30 Nov 2026 | Car detail setting: far cars switch to simpler models sooner (PS3_CAR_DETAIL) |
 | [v0.1.144](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.144) | 30 Nov 2026 | Xbox button symbols in Photo Mode and Photo Travel (#69) |
 | [v0.1.143](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.143) | 30 Nov 2026 | An update that was stopped while it built the game finishes on the next try instead of saying Already on |
 | [v0.1.142](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.142) | 30 Nov 2026 | Built for the PC's own processor (down to SSE4.2, no AVX2 needed); the last interpreter fallbacks in the SPU code are converted code. This update converts and compiles the whole game once |

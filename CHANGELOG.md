@@ -9,6 +9,13 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 30 Nov 2026
 
+🏷️ Released as **v0.1.145**
+
+🚗 **Car detail: simpler far cars for a busy processor** (thanks JohnnyGusta)
+- GT5 picks each car's detail from how big the car looks on screen: cars further away are drawn with simpler models. That is why a wider outside view made one 16-car race run much faster on a 6-core processor (22 to 39 fps at +40°): every car looked smaller. The new **Car detail** setting (F1 menu, Performance page, or `PS3_CAR_DETAIL` in `settings.bat`) moves that switch without changing the view: at 50 % the cars switch to their simpler models at half the game's distance, at 200 % at twice the distance (25 to 400). The track and the view are left as they are, and "As in the game" (the default) changes nothing.
+- Measured on Europe 1.00 at the start of a 12-car race, switching between 100 % and 35 % every 12 seconds in one run: about 11 % less processor time at 35 % (5.6 against 6.3 cores busy), at the same frame rate on this PC. On the paused start, the car ahead switched to its simpler model at 35 % and nothing else in the picture changed. How much it gains on a processor that limits the frame rate is not measured yet: if yours does, [tell us](https://github.com/MormonFTP-hub/gt5-recomp/issues/new?template=1-tried-it.yml).
+- At low settings the simpler models show closer to the camera; below about 35 % your own car in the chase view may lose some parts. Replays and Photo Mode follow the setting too. Found the same way on Asia 1.00 and 2.01 and Europe 2.11 and 2.17 by reading their code; not run there, and not on a US disc.
+
 🏷️ Released as **v0.1.144**
 
 🎮 **Xbox button symbols in Photo Mode and Photo Travel** (thanks daijingwen477, [#69](https://github.com/MormonFTP-hub/gt5-recomp/issues/69))

@@ -740,6 +740,7 @@ the launcher.
 | `PS3_USER_NAME=Jess` | Player name instead of "User". |
 | `GT5_LAN=1`, `GT5_LAN_IP`, `GT5_LAN_PEERS`, `GT5_LAN_ID` | [LAN play](#lan-play): on, this PC's address, other PCs' addresses, your name in the room. |
 | `PS3_MUTE=1` | No sound. |
+| `PS3_CAR_DETAIL=50` | Cars switch to their simpler models at half the game's distance: less work for the processor in races with many cars. `200` = at twice the distance (more detail); 25-400. Also in the F1 menu, Performance page. |
 | `LD_WATCH=1` (or **F9**) | Watch mode for B-Spec and replays: draws every other frame, nothing while minimized, lower priority. Turns on after 10 s without input. |
 | `LD_SHADERS=wait` | Asynchronous shader loading off. |
 | `LD_ASYNC_SHADERS=0` | Build new shaders one at a time on the graphics thread. |
