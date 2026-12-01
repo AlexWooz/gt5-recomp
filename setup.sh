@@ -39,8 +39,18 @@ have() { command -v "$1" > /dev/null 2>&1; }
     stop "run this from the gt5-recomp folder (the one with setup.sh, README.md and the GT5 folder)."
 [ "$(uname -s)" = Linux ] || stop "this is the Linux setup. On Windows use setup.ps1 (or GT5-Installer.bat)."
 case "$(uname -m)" in x86_64|amd64) ;; *) stop "only x86-64 PCs are supported so far (this is $(uname -m))." ;; esac
-grep -qw avx2 /proc/cpuinfo 2> /dev/null ||
-    stop "this CPU has no AVX2. The game code is built for AVX2 CPUs (Intel 2013 Haswell / AMD 2015 and later)."
+# The processor the game code is built for (GT5_CPU in GT5/linux/CMakeLists.txt), from the flags the kernel lists
+# (what the processor and the system both support): avx2 runs it fastest; avx-fma, avx and sse42 are older
+# processors, where it runs more slowly. GT5_CPU=<level> bash setup.sh chooses one by hand.
+cpu_flags=" $(grep -m1 '^flags' /proc/cpuinfo 2> /dev/null | cut -d: -f2) "
+cpu_has() { for f in "$@"; do case "$cpu_flags" in *" $f "*) ;; *) return 1 ;; esac; done; return 0; }
+if [ -n "${GT5_CPU:-}" ]; then CPU_LEVEL="$GT5_CPU"
+elif cpu_has avx2 fma bmi1 bmi2 movbe abm popcnt; then CPU_LEVEL=avx2
+elif cpu_has avx fma popcnt; then CPU_LEVEL=avx-fma
+elif cpu_has avx popcnt; then CPU_LEVEL=avx
+elif cpu_has sse4_2 popcnt; then CPU_LEVEL=sse42
+else stop "this CPU is too old for the game: it needs SSE4.2 (Intel 2008 / AMD 2011 and later)."
+fi
 # SteamOS (Steam Deck): its system files are read-only and every update resets them, so the build tools
 # can't be installed there. Inside a distrobox (an Ubuntu container) /etc/os-release is Ubuntu's.
 if grep -qs '^ID=steamos' /etc/os-release; then
@@ -253,9 +263,12 @@ JOBS=$(nproc); [ $((mem_gb / 2)) -lt "$JOBS" ] && JOBS=$((mem_gb / 2)); [ "$JOBS
 [ -n "${GT5_JOBS:-}" ] && JOBS="$GT5_JOBS"
 BUILD="$GT5/build-linux"
 NINJA=ninja; have ninja || NINJA=ninja-build
-if [ ! -f "$BUILD/build.ninja" ]; then
+[ "$CPU_LEVEL" = avx2 ] || echo "Building the game code for this CPU ($CPU_LEVEL: no AVX2, so the game runs more slowly)."
+# A build folder made for another processor level is set up again (and its game code compiled once more).
+cached_cpu="$(sed -n 's/^GT5_CPU:STRING=//p' "$BUILD/CMakeCache.txt" 2> /dev/null)"
+if [ ! -f "$BUILD/build.ninja" ] || [ "$cached_cpu" != "$CPU_LEVEL" ]; then
     cmake -S "$GT5/linux" -B "$BUILD" -G Ninja -DCMAKE_MAKE_PROGRAM="$(command -v $NINJA)" \
-          -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ ||
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGT5_CPU="$CPU_LEVEL" ||
         stop "configuring the build failed (see above)."
 fi
 echo "Building GT5/build-linux/gt5 with $JOBS parallel jobs (the first build takes 20 to 60 minutes)..."

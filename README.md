@@ -295,6 +295,7 @@ Every report helps, good or bad, especially from laptops, integrated graphics an
 | Online? | No. |
 | A ready-made download? | No. The [installer](#install) builds it from your disc. |
 | Slow PC or laptop? | See [below](#slow-pc). |
+| A processor without AVX2? | Yes, more slowly ([older processors](#older-processors)). |
 
 <a id="wheels"></a>
 
@@ -549,12 +550,31 @@ Expect about 25-30 fps in menus and 8-10 in races: the Deck's CPU is the limit. 
 
 - **Windows:** Windows 10 or 11 (x64), a Direct3D 12 graphics card.
 - **Linux:** x86-64 with FFmpeg 6.1 or newer (Ubuntu 24.04, Linux Mint 22 or similar) and a Vulkan driver.
-- An AVX2 CPU and 16 GB of RAM for the first build.
+- A 64-bit processor with SSE4.2 (Intel from 2008, AMD from 2011; fastest with AVX2, see
+  [older processors](#older-processors)) and 16 GB of RAM for the first build.
 - About 25 GB free (30 GB on Linux), including about 17 GB of game files.
 - Your own GT5 disc dump. No PS3 system software file and no RPCS3 are needed.
 - Compiler: the installer fetches standalone tools ([no Visual Studio needed](#no-visual-studio)), or use an
   installed Visual Studio 2022 with *Desktop development with C++*, *C++ Clang tools for Windows* and a
   Windows SDK. Git and Python are fetched into the install folder when needed.
+
+<a id="older-processors"></a>
+
+### Older processors
+
+The game is built on your PC for its processor; setup and updates pick the level, nothing to choose.
+
+| Processor | Built for |
+|---|---|
+| Intel Core 4th generation (2013) and newer, AMD Ryzen, other AMD from 2015 | AVX2 (fastest) |
+| AMD FX-4300 / 6300 / 8300, A8 / A10 from 2012 to 2014 | AVX and FMA |
+| Intel Core 2nd and 3rd generation, AMD FX-4100 / 6100 / 8100 | AVX |
+| Intel Core 1st generation; most Pentium, Celeron and Atom without AVX | SSE4.2 |
+
+Below AVX2 the game is the same but runs more slowly. A copy moved to a PC with an older processor says so
+when it starts; **Update now** (or `Update.bat`) then builds it for that PC. To pick a level by hand,
+`set GT5_CPU=avx` (or `avx2`, `avx-fma`, `sse42`) before `GT5\scripts\build.cmd gt5`; on Linux
+`GT5_CPU=avx bash setup.sh`.
 
 <a id="pc-check"></a>
 

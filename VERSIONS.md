@@ -6,6 +6,7 @@ the launcher's Updates page shows the newest one's notes.
 
 | Version | Date | What changed |
 |---|---|---|
+| [v0.1.142](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.142) | 30 Nov 2026 | Built for the PC's own processor (down to SSE4.2, no AVX2 needed); the last interpreter fallbacks in the SPU code are converted code. This update converts and compiles the whole game once |
 | [v0.1.141](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.141) | 30 Nov 2026 | LAN play on update 2.11 with the GT5 Master Mod: a launcher page, then Online Race > LAN Battle (tried with two copies on one PC) |
 | [v0.1.140](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.140) | 30 Nov 2026 | Softer fence and tree edges (#64) |
 | [v0.1.139](https://github.com/MormonFTP-hub/gt5-recomp/releases/tag/v0.1.139) | 30 Nov 2026 | Small CPUs: the race keeps real time when the processor is short of cores; the drawing thread wakes its helper less often |

@@ -188,13 +188,63 @@ if(GT5_MOD_SOURCES)
     endif()
 endif()
 
+# The processor the game code is built for: GT5_CPU, which scripts\build.cmd sets from this PC's processor
+# (scripts\cpu_level.ps1 asks the compiler what it has; the environment variable GT5_CPU overrides that).
+# Every level runs the same game code with the same results; only the instructions differ, and a lower
+# level runs slower.
+#   avx2     (the default) AVX2 with FMA, BMI1/2, MOVBE, LZCNT: Intel Haswell (2013) and later Core, AMD
+#            Excavator, Zen and later. The flags as always.
+#   avx-fma  AVX with FMA3, no AVX2: AMD FX Piledriver / Steamroller (FX-4300/6300/8350, A8/A10 APUs).
+#   avx      AVX, no FMA: Intel Sandy / Ivy Bridge (2nd and 3rd generation Core), AMD FX Bulldozer.
+#   sse42    SSE4.2 and POPCNT, no AVX: Intel Pentium / Celeron before 2020, Atom, 1st generation Core.
+# Below avx2 the natives written with AVX2 instructions (GT5_NATIVE_AVX2_ONLY) are left out and their jobs
+# run as lifted code, as GT5_NATIVE_GEO=0 / GT5_CULLX=0 / GT5_CAD00_NATIVE=0 run them; the sound natives
+# (src/native/native_fma.h) and the generated ones stay.
+set(GT5_CPU "avx2" CACHE STRING "Processor level of the game code: avx2 (default), avx-fma, avx, sse42")
+set_property(CACHE GT5_CPU PROPERTY STRINGS avx2 avx-fma avx sse42)
+set(GT5_CPU_LEVELS_ALL sse42 avx avx-fma avx2)   # in order; the guard gets the index
+# Below avx-fma there is no FMA instruction, so the game code's fma() / fmaf() (the PPU's fmadd family, the SPU's
+# double fma, vmx_fmaf, native_fma.h) are the C library's, whose software path gives +0 where the instruction gives
+# -0 and goes its own way under DAZ / FTZ. src/gt5_fma_fix.h, force-included at those two levels only (the generated
+# files can't change), gives them the instruction's results; avx2 and avx-fma never see it.
+set(GT5_FMA_FIX "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/gt5_fma_fix.h")
+if(GT5_CPU STREQUAL "avx2")
+    set(GT5_CPU_SPU_FLAGS "-mavx2;-mfma")
+    set(GT5_CPU_PPU_FLAGS "-mavx2;-mfma;-mbmi;-mbmi2;-mmovbe;-mlzcnt;-mpopcnt")
+elseif(GT5_CPU STREQUAL "avx-fma")
+    set(GT5_CPU_SPU_FLAGS "-mavx;-mfma;-mpopcnt")
+    set(GT5_CPU_PPU_FLAGS "-mavx;-mfma;-mpopcnt")
+elseif(GT5_CPU STREQUAL "avx")
+    set(GT5_CPU_SPU_FLAGS "-mavx;-mpopcnt;${GT5_FMA_FIX}")
+    set(GT5_CPU_PPU_FLAGS "-mavx;-mpopcnt;${GT5_FMA_FIX}")
+elseif(GT5_CPU STREQUAL "sse42")
+    set(GT5_CPU_SPU_FLAGS "-msse4.2;-mpopcnt;${GT5_FMA_FIX}")
+    set(GT5_CPU_PPU_FLAGS "-msse4.2;-mpopcnt;${GT5_FMA_FIX}")
+else()
+    message(FATAL_ERROR "GT5_CPU=${GT5_CPU}: it is avx2, avx-fma, avx or sse42.")
+endif()
+set(GT5_NATIVE_AVX2_ONLY native_w018CAD00.c native_cad00.c native_w01606C00.c native_w0163C080.c)
+message(STATUS "Processor level: ${GT5_CPU}")
+# The SPU interpreter (the runtime's one file with guest fused multiply-adds: spu__dfmx) gets the same fix.
+if(GT5_CPU STREQUAL "avx" OR GT5_CPU STREQUAL "sse42")
+    set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_interp.c" TARGET_DIRECTORY ps3recomp_runtime
+                 APPEND PROPERTY COMPILE_OPTIONS "${GT5_FMA_FIX}")
+endif()
+# The start-up check that this processor (and its system) has what the level needs: src/gt5_cpuguard.c, a plain
+# message and exit code 22 instead of an "illegal instruction" crash. It runs before every constructor of the game
+# code (a .CRT$XIY initializer on Windows, constructor priority 101 on Linux), so it is built with the target's own
+# flags -- the baseline, never the level's; only the level's number reaches it (sse42 0, avx 1, avx-fma 2, avx2 3).
+list(FIND GT5_CPU_LEVELS_ALL "${GT5_CPU}" GT5_CPU_LEVEL_N)
+target_sources(gt5 PRIVATE src/gt5_cpuguard.c)
+set_source_files_properties(src/gt5_cpuguard.c PROPERTIES COMPILE_DEFINITIONS "GT5_CPU_LEVEL=${GT5_CPU_LEVEL_N}")
+
 # Scoped so the huge PPU TUs keep their cached compile commands. /GS-: no stack-cookie check in
 # every lifted SPU function (most are a basic block long; their locals hold no guest-sized buffers).
 if(SPU_SOURCES)
     set_source_files_properties(${SPU_SOURCES} PROPERTIES
         INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu"
         COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT
-        COMPILE_OPTIONS "-O2;/w;/GS-;-mavx2;-mfma;-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1")
+        COMPILE_OPTIONS "-O2;/w;/GS-;${GT5_CPU_SPU_FLAGS};-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1")
 endif()
 # GT5's sound job: its numbers are samples, and it was about 10% short of real time with a full grid.
 # jD58063CD is the disc's; game update 2.17 replaces it with jCB9BD024 (spu_jobs_from_eboot.py, UPDATED).
@@ -202,14 +252,14 @@ endif()
 # since the SPU reads exponent-255 words as large numbers where the host sees infinity or NaN.
 foreach(_sound_job jD58063CD jCB9BD024)
     set_source_files_properties("${SPU_DIR}/jobs/${_sound_job}/spu_recomp.c" "${SPU_DIR}/jobs/${_sound_job}/spu_anyaddr.c" PROPERTIES
-        COMPILE_OPTIONS "-O2;/w;/GS-;-mavx2;-mfma;-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1;-DSPU_X86_FAST_FLOAT=1")
+        COMPILE_OPTIONS "-O2;/w;/GS-;${GT5_CPU_SPU_FLAGS};-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1;-DSPU_X86_FAST_FLOAT=1")
 endforeach()
 # The EQ module (socepdideq: jEB79FDFC on the disc, jE3FDDA10 from 2.01) does its FFT's phase steps in
 # double precision, three ops per pass, and switching the rounding mode around each one costs ten
 # times the op: its doubles round toward zero instead (SPU_X86_FAST_DOUBLE, spu_helpers.h).
 foreach(_eq_job jEB79FDFC jE3FDDA10)
     set_source_files_properties("${SPU_DIR}/jobs/${_eq_job}/spu_recomp.c" "${SPU_DIR}/jobs/${_eq_job}/spu_anyaddr.c" PROPERTIES
-        COMPILE_OPTIONS "-O2;/w;/GS-;-mavx2;-mfma;-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1;-DSPU_X86_FAST_DOUBLE=1")
+        COMPILE_OPTIONS "-O2;/w;/GS-;${GT5_CPU_SPU_FLAGS};-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1;-DSPU_X86_FAST_DOUBLE=1")
 endforeach()
 
 # Native replacements of hot SPU functions (src/native/natives.txt: image, address, symbol, source).
@@ -232,7 +282,32 @@ endif()
 if(EXISTS "${GT5_NATIVE_DIR}/natives.txt" AND SPU_JOB_SOURCES)
     find_program(GT5_PYTHON NAMES python python3
                  HINTS "${CMAKE_CURRENT_SOURCE_DIR}/../venv/Scripts" "${CMAKE_CURRENT_SOURCE_DIR}/../venv/bin")
-    file(STRINGS "${GT5_NATIVE_DIR}/natives.txt" _nat_lines REGEX "^[A-Za-z0-9]")
+    set(_nat_list "${GT5_NATIVE_DIR}/natives.txt")
+    if(NOT GT5_CPU STREQUAL "avx2")
+        # Below avx2: a copy of the list with the lines of the natives written in AVX2 made comments, so their
+        # functions stay lifted (wgen_gen.py reads natives.txt itself and calls those functions by name either way).
+        set(_nat_list "${CMAKE_BINARY_DIR}/natives_${GT5_CPU}.txt")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GT5_NATIVE_DIR}/natives.txt")
+        file(READ "${GT5_NATIVE_DIR}/natives.txt" _nat_text)
+        # A newline at both ends, so the first and the last line match like the others; \r: the list has CRLF
+        # line ends, and a line ending right after the source name would not have matched (its native then
+        # compiled below avx2: #error, or AVX2 instructions in the game).
+        set(_nat_text "\n${_nat_text}\n")
+        set(_nat_prev "")
+        while(NOT _nat_prev STREQUAL _nat_text)
+            set(_nat_prev "${_nat_text}")
+            foreach(_src ${GT5_NATIVE_AVX2_ONLY})
+                string(REPLACE "." "\\." _re "${_src}")
+                string(REGEX REPLACE "\n([A-Za-z0-9]+[ \t]+[0-9A-Fa-f]+[ \t]+[^ \t\r\n]+[ \t]+${_re}[ \t\r\n])" "\n#\\1" _nat_text "${_nat_text}")
+            endforeach()
+        endwhile()
+        string(SUBSTRING "${_nat_text}" 1 -1 _nat_text)
+        file(WRITE "${_nat_list}.tmp" "${_nat_text}")
+        configure_file("${_nat_list}.tmp" "${_nat_list}" COPYONLY)
+        string(REPLACE ";" ", " _nat_avx2 "${GT5_NATIVE_AVX2_ONLY}")
+        message(STATUS "Native SPU:      ${GT5_CPU} build: ${_nat_avx2} left out (AVX2), their functions lifted")
+    endif()
+    file(STRINGS "${_nat_list}" _nat_lines REGEX "^[A-Za-z0-9]")
     # Three-field lines say something about an image and are read first:
     #   <image> lift-sha1 <hex>   its native functions were written against exactly this lifted file;
     #                               with any other (another release, another lifter) the image stays lifted
@@ -267,13 +342,21 @@ if(EXISTS "${GT5_NATIVE_DIR}/natives.txt" AND SPU_JOB_SOURCES)
     # hooks and the profiler code in native_w018CAD00.c (GT5_CULL_PROF=1 at run time prints "[cull-prof]").
     # Off (the default, every player build): none of its hooks is in the game.
     option(GT5_CULL_PROF "w018CAD00 job profiler hooks (testing builds only)" OFF)
-    set(_nat_lists "${GT5_NATIVE_DIR}/natives.txt")
+    set(_nat_lists "${_nat_list}")
     if(GT5_CULL_PROF AND EXISTS "${GT5_NATIVE_DIR}/natives_prof.txt")
-        list(APPEND _nat_lists "${GT5_NATIVE_DIR}/natives_prof.txt")
+        if(GT5_CPU STREQUAL "avx2")
+            list(APPEND _nat_lists "${GT5_NATIVE_DIR}/natives_prof.txt")
+        else()
+            message(STATUS "Native SPU:      GT5_CULL_PROF needs native_w018CAD00.c, which a ${GT5_CPU} build leaves out")
+        endif()
     endif()
     # -DGT5_NATIVE_STATS=ON (testing): the geometry natives count what they do and print it every 5 s.
     set(_nat_stats "")
-    if(GT5_NATIVE_STATS)
+    if(GT5_NATIVE_STATS AND NOT GT5_CPU STREQUAL "avx2")
+        # native_geo_switch.c's NATIVE_STATS part reads the counters of native_w01606C00.c / native_w0163C080.c,
+        # which a build below avx2 leaves out: the link would fail on them.
+        message(STATUS "Native SPU:      GT5_NATIVE_STATS needs the AVX2 geometry natives, which a ${GT5_CPU} build leaves out")
+    elseif(GT5_NATIVE_STATS)
         set(_nat_stats ";NATIVE_STATS")
     endif()
     set(_nat_any OFF)
@@ -345,16 +428,16 @@ if(EXISTS "${GT5_NATIVE_DIR}/natives.txt" AND SPU_JOB_SOURCES)
         target_sources(gt5 PRIVATE "${GT5_NATIVE_DIR}/spu_native.c")
         set_source_files_properties("${GT5_NATIVE_DIR}/spu_native.c" PROPERTIES
             INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu"
-            COMPILE_OPTIONS "-O2;/w;/GS-;-mavx2;-mfma")
+            COMPILE_OPTIONS "-O2;/w;/GS-;${GT5_CPU_SPU_FLAGS}")
         if(EXISTS "${GT5_NATIVE_DIR}/native_snd.c")
             target_sources(gt5 PRIVATE "${GT5_NATIVE_DIR}/native_snd.c")
             set_source_files_properties("${GT5_NATIVE_DIR}/native_snd.c" PROPERTIES
-                INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu" COMPILE_OPTIONS "-O2;/w;/GS-;-mavx2;-mfma")
+                INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu" COMPILE_OPTIONS "-O2;/w;/GS-;${GT5_CPU_SPU_FLAGS}")
         endif()
         if(EXISTS "${GT5_NATIVE_DIR}/native_geo_switch.c")
             target_sources(gt5 PRIVATE "${GT5_NATIVE_DIR}/native_geo_switch.c")
             set_source_files_properties("${GT5_NATIVE_DIR}/native_geo_switch.c" PROPERTIES
-                INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu;${GT5_NATIVE_DIR}" COMPILE_DEFINITIONS "NATIVE_GEO_SWITCH${_nat_stats}" COMPILE_OPTIONS "-O2;/w;/GS-;-mavx2;-mfma")
+                INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu;${GT5_NATIVE_DIR}" COMPILE_DEFINITIONS "NATIVE_GEO_SWITCH${_nat_stats}" COMPILE_OPTIONS "-O2;/w;/GS-;${GT5_CPU_SPU_FLAGS}")
         endif()
         list(LENGTH _nat_done _nat_n)
         message(STATUS "Native SPU:      ${_nat_n} image(s) with native functions")
@@ -364,7 +447,7 @@ if(SPU_JOB_SOURCES AND EXISTS "${GT5_NATIVE_DIR}/gt5_direct_bi.c")
     # the run-time half (also what the natives' in-run A/B calls), with or without the option
     target_sources(gt5 PRIVATE "${GT5_NATIVE_DIR}/gt5_direct_bi.c")
     set_source_files_properties("${GT5_NATIVE_DIR}/gt5_direct_bi.c" PROPERTIES
-        INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu;${GT5_NATIVE_DIR}" COMPILE_OPTIONS "-O2;/w;/GS-;-mavx2;-mfma")
+        INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu;${GT5_NATIVE_DIR}" COMPILE_OPTIONS "-O2;/w;/GS-;${GT5_CPU_SPU_FLAGS}")
 endif()
 if(_dbi_args AND SPU_JOB_SOURCES)
     find_program(GT5_PYTHON NAMES python python3
@@ -445,7 +528,7 @@ target_compile_definitions(gt5 PRIVATE _CRT_SECURE_NO_WARNINGS)
 # No FMA contraction, so floating-point results match the -O1 build. -mfma lets ppu_vmx.h do
 # vmaddfp/vnmsubfp four lanes at once with the same results (every AVX2 CPU has FMA; contraction
 # stays off, so nothing else changes).
-set(GT5_RECOMP_OPTIONS "/w;/bigobj;-O2;-mavx2;-mfma;-mbmi;-mbmi2;-mmovbe;-mlzcnt;-mpopcnt;-ffp-contract=off")
+set(GT5_RECOMP_OPTIONS "/w;/bigobj;-O2;${GT5_CPU_PPU_FLAGS};-ffp-contract=off")
 set_source_files_properties(${RECOMP_SOURCES} PROPERTIES COMPILE_OPTIONS "${GT5_RECOMP_OPTIONS}")
 
 # Native PPU functions (src/native/ppu_natives.txt, scripts/ppu_native_patch.py, src/native/gen_ppu_leaf.py): a

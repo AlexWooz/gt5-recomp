@@ -88,6 +88,18 @@ function Read-Base([string]$file) {
     if (Test-Path $file) { return (Get-Content $file -Raw).Trim() }
     return $fallbackBase
 }
+# The game's last start on this PC stopped because it was built for a processor with more than this one has (a copy
+# moved here from another PC): GT5\logs\play.err newer than build\gt5.exe, with src\gt5_cpuguard.c's line at its top.
+# Then an update builds the game again even when the version is the same (scripts\build.cmd picks this PC's level),
+# which is what the game's message and the launcher ask for. Never true on a PC whose game starts.
+function Test-OtherCpuBuild {
+    try {
+        $err = Join-Path $gt5 "logs\play.err"; $exe = Join-Path $gt5 "build\gt5.exe"
+        if (-not (Test-Path -LiteralPath $err) -or -not (Test-Path -LiteralPath $exe)) { return $false }
+        if ((Get-Item -LiteralPath $err).LastWriteTimeUtc -le (Get-Item -LiteralPath $exe).LastWriteTimeUtc) { return $false }
+        return [bool](Get-Content -LiteralPath $err -TotalCount 20 | Where-Object { $_ -match '^\[cpu\] built for \S+; this processor lacks .*built again' })
+    } catch { return $false }
+}
 
 # -Here (setup.ps1's step) also works in a ZIP download; switching versions needs a git clone.
 if (-not $Here -and -not (Test-Path (Join-Path $base ".git"))) {
@@ -188,7 +200,8 @@ if (-not $Here -and -not $AfterSwitch) {
         $staleLift = ($LASTEXITCODE -ne 0)
         Pop-Location
     }
-    if ($targetCommit -eq (git -C $base rev-parse HEAD) -and -not $Force -and -not $staleLift -and (Test-Path (Join-Path $state "applied.patch"))) {
+    $otherCpu = -not $NoBuild -and (Test-OtherCpuBuild)
+    if ($targetCommit -eq (git -C $base rev-parse HEAD) -and -not $Force -and -not $staleLift -and -not $otherCpu -and (Test-Path (Join-Path $state "applied.patch"))) {
         # Parts next to the game that an earlier updater did not know how to add (it brought this version in
         # with its own, older steps): added now, so nothing waits for the next version. Never a stop.
         $addCommonNow = Join-Path $gt5 "scripts\addon_common.ps1"
@@ -210,6 +223,7 @@ if (-not $Here -and -not $AfterSwitch) {
         Write-Host "Already on $label."
         Finish 0
     }
+    if ($otherCpu) { Write-Host "The game was built on a PC with another processor: building it for this one." }
     if ($staleLift) { Write-Host "The game's executable changed (a game update was installed): converting and building the game for it." }
     elseif ($targetCommit -eq (git -C $base rev-parse HEAD)) { Write-Host "Reinstalling $label" }
     else { Write-Host "Switching from $from to $label" }

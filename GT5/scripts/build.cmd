@@ -51,11 +51,21 @@ if defined OLDDIR del "%~dp0..\build\gt5-here.tmp" 2>nul
 if defined MOVED set "FRESH=--fresh"
 if defined MOVED echo This folder was moved or copied: setting the build up again here, then building everything once more.
 if defined FRESH del "%~dp0..\build\build.ninja" 2>nul
+REM The processor the game code is built for (GT5_CPU in CMakeLists.txt): this PC's, which scripts\cpu_level.ps1
+REM asks the compiler for, unless GT5_CPU is set already (set GT5_CPU=avx, say, to choose one). A build folder
+REM made for another one is set up again, and its game code compiled once more.
+if not defined GT5_CPU for /f %%c in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0cpu_level.ps1" "%CLANGCL%"') do set "GT5_CPU=%%c"
+if "%GT5_CPU%"=="old" goto old_cpu
+if not defined GT5_CPU set "GT5_CPU=avx2"
+if not "%GT5_CPU%"=="avx2" echo Building the game code for a processor without AVX2 (level %GT5_CPU%).
+set "OLDCPU="
+if exist "%~dp0..\build\CMakeCache.txt" for /f "tokens=1,* delims==" %%a in ('findstr /b /c:"GT5_CPU:STRING=" "%~dp0..\build\CMakeCache.txt"') do set "OLDCPU=%%b"
+if not "%OLDCPU%"=="%GT5_CPU%" del "%~dp0..\build\build.ninja" 2>nul
 if not exist "%~dp0..\build\build.ninja" (
   cmake %FRESH% -S "%~dp0.." -B "%~dp0..\build" -G Ninja ^
     -DCMAKE_BUILD_TYPE=Release ^
     "-DCMAKE_C_COMPILER=%CLANGCL%" ^
-    "-DCMAKE_CXX_COMPILER=%CLANGCL%" %TOOLARGS% || exit /b 1
+    "-DCMAKE_CXX_COMPILER=%CLANGCL%" "-DGT5_CPU=%GT5_CPU%" %TOOLARGS% || exit /b 1
 )
 REM Parallel jobs: one per thread, but at most one per 2 GB of RAM (the largest generated files need
 REM about 1 GB each to compile, and running out of memory fails the build).
@@ -81,6 +91,11 @@ echo and neither were the portable tools from get-toolchain.ps1. (A Visual Studi
 echo but no VC\Auxiliary\Build\vcvars64.bat is incomplete: repair it in the Visual Studio Installer.)
 echo Install them with the Visual Studio Installer (see Requirements in README.md), or, to keep C: free,
 echo run get-toolchain.ps1 in the gt5-recomp folder. Then run this again.
+exit /b 1
+
+:old_cpu
+echo This PC's processor is too old for the game: it needs SSE4.2, which Intel processors have from 2008 on
+echo and AMD ones from 2011 on.
 exit /b 1
 
 :no_sdk

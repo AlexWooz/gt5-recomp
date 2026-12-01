@@ -33,6 +33,7 @@
 #pragma once
 #include "spu_context.h"
 #include <immintrin.h>
+#include "native_fma.h"          /* a build without FMA: its fused multiply-adds (nothing with FMA) */
 
 #ifdef __cplusplus
 extern "C" {

@@ -1,6 +1,7 @@
 /* Native fast paths for the mixer job jD58063CD: see native_mixer.c and notes.md. */
 #pragma once
 #include "spu_context.h"
+#include "native_fma.h"          /* a build without FMA: its fused multiply-adds (nothing with FMA) */
 
 #ifdef __cplusplus
 extern "C" {

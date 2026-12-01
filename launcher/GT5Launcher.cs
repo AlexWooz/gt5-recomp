@@ -304,7 +304,7 @@ namespace Gt5Launcher
             { "already", new[] { "The game is already running.", "游戏已经在运行。" } },
             { "started", new[] { "Starting the game...", "正在启动游戏..." } },
             { "stopped", new[] { "The game has closed.", "游戏已关闭。" } },
-            // The game ended on its own with an exit code that isn't one of its own (0, or 20 / 21, where it has told
+            // The game ended on its own with an exit code that isn't one of its own (0, or 20 / 21 / 22, where it has told
             // the player itself): what Windows recorded goes to GT5\logs\play.err, not here. The report line's buttons
             // follow it (ProblemReport).
             { "crashed", new[] { "The game stopped unexpectedly.", "游戏意外停止。" } },
@@ -317,6 +317,12 @@ namespace Gt5Launcher
             { "rep.saved", new[] { "Report saved: attach it on the report page.", "报告已保存：请在报告页面附上它。" } },
             { "rep.notsaved", new[] { "The report couldn't be saved.", "无法保存报告。" } },
             { "nostart", new[] { "The game couldn't be started.", "无法启动游戏。" } },
+            // The game stopped at its start: it was built on a PC with another processor (src/gt5_cpuguard.c, exit code
+            // 22, after the install folder moved here). Update now builds it for this one (update.ps1 reads the same line).
+            { "cpu.status", new[] { "The game was built for another processor: Update now builds it for this PC.", "游戏是为另一种处理器构建的：点击“立即更新”即可为这台电脑重新构建。" } },
+            { "cpu.ask", new[] { "Build the game for this PC?", "为这台电脑构建游戏？" } },
+            { "cpu.text", new[] { "This copy of the game was built on a PC with another processor. Update now builds it for this one; it takes a while, like the first install. Saves and settings stay.", "此游戏副本是在另一种处理器的电脑上构建的。“立即更新”会为这台电脑重新构建，与首次安装一样需要一些时间。存档和设置会保留。" } },
+            { "cpu.old", new[] { "This PC's processor is too old for the game.", "这台电脑的处理器太旧，无法运行本游戏。" } },
             { "version", new[] { "Version", "版本" } },
             { "devbuild", new[] { "development build", "开发版本" } },
             // Display. The rows say what the game's own menu says (ps3recomp runtime\settings\gt5_settings_table.h).
@@ -2872,11 +2878,15 @@ namespace Gt5Launcher
             // means no check: the tick box writes "1" or nothing.
             Shown += delegate { if (S.Get("GT5_LAUNCHER_AUTOCHECK") == "1" && !shots) CheckForUpdates(false); };
             // The last run, when it crashed or froze and its line wasn't dismissed or used. Screenshots: the line itself
-            // with GT5_LAUNCHER_REPORT_TEST=crash / freeze / nostart / saved.
+            // with GT5_LAUNCHER_REPORT_TEST=crash / freeze / nostart / saved; cpu / cpuold: the words after a start the
+            // processor check stopped (the install's own play.err counts too).
             if (!shots) Shown += delegate { CheckLastRun(); };
             else
             {
                 string rt = Environment.GetEnvironmentVariable("GT5_LAUNCHER_REPORT_TEST") ?? "";
+                // (Once shown, as after a real run: the strip places its buttons only in a window on the screen.)
+                if (rt == "cpu" || rt == "cpuold") { bool again = rt == "cpu"; Shown += delegate { CpuNeedsBuild(again ? 1 : 2, again); }; rt = ""; }
+                else { int cpu = ProblemReport.CpuRefused(P); if (cpu != 0) CpuNeedsBuild(cpu, false); }
                 if (rt != "") ShowReportLine(new RunVerdict { Kind = rt == "freeze" ? RunEnd.Freeze : rt == "nostart" ? RunEnd.NoStart : RunEnd.Crash });
                 if (rt == "saved") { repSaved = true; repSave.Visible = false; SetReportText("rep.saved"); }
             }
@@ -4001,13 +4011,27 @@ namespace Gt5Launcher
             return p;
         }
 
-        // Update now is the blue button to press only when a newer release is there; otherwise it is greyed. On a test
-        // build it always takes the copy back to the release: "Back to the release" while no newer release is out.
+        // The game stopped at its start because it was built for a processor with more than this PC's has (the install
+        // folder moved here from another PC; src/gt5_cpuguard.c, exit code 22): Update now builds it again for this one,
+        // and stays on until it has (update.ps1 sees the same line in play.err). Asked once, right after that start.
+        bool cpuBuild;
+        void CpuNeedsBuild(int what, bool ask)
+        {
+            if (what == 2) { status.Text = T.Get("cpu.old"); return; }
+            cpuBuild = true;
+            status.Text = T.Get("cpu.status");
+            SetUpdateButton(latestTag != "" && Newer(latestTag, P.InstalledVersion()));
+            if (ask) strip.Ask("cpu.ask", "cpu.text", "upd.now", "ask.notnow", delegate { if (!GameRunning() && !running) RunUpdate(null); }, null);
+        }
+
+        // Update now is the blue button to press only when a newer release is there (or the game has to be built for
+        // this PC's processor, CpuNeedsBuild); otherwise it is greyed. On a test build it always takes the copy back to
+        // the release: "Back to the release" while no newer release is out.
         void SetUpdateButton(bool newer)
         {
             if (updateButton == null || updateButton.IsDisposed) return;
             bool test = OnTestBuild();
-            bool on = newer || test;
+            bool on = newer || test || cpuBuild;
             updateButton.Text = test && !newer ? T.Get("upd.back") : T.Get("upd.now");
             updateButton.Enabled = on;
             updateButton.Normal = on ? Look.Blue : Look.Panel;
@@ -5092,9 +5116,10 @@ namespace Gt5Launcher
                 // gt5.exe is play.bat's last command, so cmd's exit code is the game's.
                 int code = int.MinValue;
                 try { cmd.WaitForExit(); code = cmd.ExitCode; } catch { }
-                // The game's own ends: 0 (the player quit), 20 (its graphics couldn't start) and 21 (they stopped while it
-                // ran): for 20 and 21 the game has already said so in a message of its own, so nothing more is said here.
-                bool own = code == 0 || code == 20 || code == 21 || code == int.MinValue;
+                // The game's own ends: 0 (the player quit), 20 (its graphics couldn't start), 21 (they stopped while it
+                // ran) and 22 (it was built for a processor this PC's doesn't match, src/gt5_cpuguard.c): for 20, 21 and
+                // 22 the game has already said so in a message of its own, so nothing more is said here.
+                bool own = code == 0 || code == 20 || code == 21 || code == 22 || code == int.MinValue;
                 // Any other end (a crash its own handler couldn't report, or a virus scanner stopping it) is usually in
                 // Windows' own records: that goes where a report will carry it, not on the screen.
                 string why = own ? null : WindowsSaysWhy(start);
@@ -5123,6 +5148,7 @@ namespace Gt5Launcher
                         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                         Activate();
                         status.Text = T.Get(own ? "stopped" : "crashed");
+                        if (code == 22 && verdict != null && verdict.Cpu != 0) CpuNeedsBuild(verdict.Cpu, true);
                         if (verdict != null && verdict.Kind != RunEnd.Fine && !ProblemReport.Seen(P, verdict.Key)) ShowReportLine(verdict);
                         // The game's own menu (F1) may have changed settings: every list shows the file as it is now.
                         ReloadSettings();
@@ -5347,6 +5373,14 @@ namespace Gt5Launcher
                 try
                 {
                     string err = Path.Combine(P.Logs, "play.err");
+                    // The last start stopped because the game was built for another processor: no report line, the words
+                    // and Update now instead (asked right after that start; here only said).
+                    int cpu = ProblemReport.CpuRefused(P);
+                    if (cpu != 0)
+                    {
+                        if (!GameRunning()) BeginInvoke((MethodInvoker)delegate { if (!running) CpuNeedsBuild(cpu, false); });
+                        return;
+                    }
                     if (!File.Exists(err) || (DateTime.Now - File.GetLastWriteTime(err)).TotalDays > 3 || GameRunning()) return;
                     var v = ProblemReport.Classify(err, null, -1);
                     if (v.Kind == RunEnd.Fine || ProblemReport.Seen(P, v.Key)) return;
@@ -5389,6 +5423,7 @@ namespace Gt5Launcher
         public string Windows = "";      // what Windows recorded about its end (the launcher's own line in play.err)
         public string Disc = "";         // the game's title ID (BCES00569, BCUS98114, ...)
         public bool Used;                // the player saved a report or opened the report page
+        public int Cpu;                  // the game's start-up check refused this processor: 1 build again here, 2 too old
         public readonly List<string> Lines = new List<string>();   // the log lines that say what happened
     }
 
@@ -5516,6 +5551,7 @@ namespace Gt5Launcher
                     if (m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out c)) { logged = c; v.Windows = m.Groups[2].Value; }
                 }
                 if (v.Disc == "" && i < 5000) { var d = DiscId.Match(l); if (d.Success) v.Disc = d.Groups[1].Value; }
+                if (v.Cpu == 0 && i < 20) v.Cpu = CpuLine(l);
             }
             if (!v.Code.HasValue) v.Code = logged;
             if (crashAt >= 0)
@@ -5539,9 +5575,11 @@ namespace Gt5Launcher
             else if (v.Code.HasValue)
             {
                 // The game's own ends: 0 (quit), 20 (its graphics couldn't start: it said so itself), 21 (the window was
-                // closed while it ran). Any other code is a crash once it had shown pictures, else a start that failed.
+                // closed while it ran), 22 (built for another processor: it said so itself, and Update is the fix, not a
+                // report). Any other code is a crash once it had shown pictures, else a start that failed.
                 int c = v.Code.Value;
                 if (c == 20) v.Kind = RunEnd.NoStart;
+                else if (c == 22) v.Kind = RunEnd.Fine;
                 else if (c == 21) v.Kind = !v.Picture && seconds >= 30 ? RunEnd.NoStart : RunEnd.Fine;   // closed while stuck at start
                 else if (c == 0) v.Kind = v.Picture ? RunEnd.Fine : RunEnd.NoStart;
                 else v.Kind = v.Picture ? RunEnd.Crash : RunEnd.NoStart;
@@ -5550,6 +5588,35 @@ namespace Gt5Launcher
                 for (int i = Math.Max(0, lines.Count - 12); i < lines.Count; i++) if (lines[i].Trim() != "") v.Lines.Add(lines[i]);
             for (int i = 0; i < v.Lines.Count; i++) if (v.Lines[i].Length > 400) v.Lines[i] = v.Lines[i].Substring(0, 400) + " [...]";
             return v;
+        }
+
+        // src/gt5_cpuguard.c's line when it stopped the game at its start: "[cpu] built for avx2; this processor lacks
+        // AVX2 ... (it has ...): the game has to be built again on this PC (Update in the launcher)" = 1, the same ending
+        // "it is too old for the game" = 2; any other line 0.
+        internal static int CpuLine(string l)
+        {
+            if (!l.StartsWith("[cpu] built for ", StringComparison.Ordinal) || l.IndexOf("; this processor lacks ", StringComparison.Ordinal) < 0) return 0;
+            return l.IndexOf("too old for the game", StringComparison.Ordinal) >= 0 ? 2 : 1;
+        }
+        // That line in play.err's first lines, and gt5.exe not built since: what CpuLine says, else 0. (update.ps1's
+        // Test-OtherCpuBuild asks the same, so Update now builds the game again even on the same version.)
+        public static int CpuRefused(Paths p)
+        {
+            try
+            {
+                string err = Path.Combine(p.Logs, "play.err");
+                if (!File.Exists(err) || !File.Exists(p.Exe) || File.GetLastWriteTimeUtc(err) <= File.GetLastWriteTimeUtc(p.Exe)) return 0;
+                using (var r = new StreamReader(new FileStream(err, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)))
+                    for (int i = 0; i < 20; i++)
+                    {
+                        string l = r.ReadLine();
+                        if (l == null) break;
+                        int c = CpuLine(l);
+                        if (c != 0) return c;
+                    }
+            }
+            catch { }
+            return 0;
         }
 
         public static string KindText(RunVerdict v)

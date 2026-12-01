@@ -65,8 +65,8 @@ Write-Host "== GT5 Recomp setup in $base"
 Write-Host ""
 
 # ---- Can this PC run the game? Before anything long (GT5-Installer.bat asks the same on its first page) ----------
-# The game is built for processors with AVX2 (GT5\CMakeLists.txt: -mavx2 -mfma ...): one without it stops the moment
-# the game starts, after an hour of building. The first build also needs memory.
+# The game code is built for this PC's processor (GT5\scripts\build.cmd, GT5_CPU): any with SSE4.2 (Intel 2008, AMD
+# 2011 and later); one with AVX2 runs it fastest. One without SSE4.2 can't run it. The first build also needs memory.
 function Get-PcProblem {
     try {
         if (-not ("Gt5Pc.Cpu" -as [type])) {
@@ -76,13 +76,16 @@ function Get-PcProblem {
 [DllImport("kernel32.dll")] public static extern bool GetPhysicallyInstalledSystemMemory(out ulong kb);
 '@
         }
-        $avx2 = $true
-        # No AVX state in use: no AVX, so no AVX2. A Windows that knows the AVX entries (39) answers AVX2 (40) directly;
-        # an older one answers no to both, and the processor is given the benefit of the doubt.
-        if (([Gt5Pc.Cpu]::GetEnabledXStateFeatures() -band 4) -eq 0) { $avx2 = $false }
-        elseif ([Gt5Pc.Cpu]::IsProcessorFeaturePresent(39)) { $avx2 = [Gt5Pc.Cpu]::IsProcessorFeaturePresent(40) }
-        if ($env:GT5_INSTALL_NOAVX2) { $avx2 = $false }
-        if (-not $avx2) { return "this PC's processor is too old for the game (it has no AVX2)." }
+        # AVX state in use: AVX, so SSE4.2 too. Otherwise a Windows that knows the entries 36-38 (SSSE3, SSE4.1, SSE4.2)
+        # answers SSE4.2 (38) directly; one too old to know them answers no to all, and the processor is given the
+        # benefit of the doubt (build.cmd asks the compiler before it builds).
+        $avx = ([Gt5Pc.Cpu]::GetEnabledXStateFeatures() -band 4) -ne 0
+        $knows = [Gt5Pc.Cpu]::IsProcessorFeaturePresent(36) -or [Gt5Pc.Cpu]::IsProcessorFeaturePresent(37) -or [Gt5Pc.Cpu]::IsProcessorFeaturePresent(38)
+        if ($env:GT5_INSTALL_NOSSE42 -or (-not $avx -and $knows -and -not [Gt5Pc.Cpu]::IsProcessorFeaturePresent(38))) {
+            return "this PC's processor is too old for the game (it has no SSE4.2)."
+        }
+        # Test switch: act as if the processor had no AVX2 (the game code is built for AVX).
+        if ($env:GT5_INSTALL_NOAVX2 -and -not $env:GT5_CPU) { $env:GT5_CPU = "avx" }
         $kb = [uint64]0; $gb = 0
         if ([Gt5Pc.Cpu]::GetPhysicallyInstalledSystemMemory([ref]$kb)) { $gb = [int][math]::Round($kb / 1MB) }
         if ($env:GT5_INSTALL_RAMGB) { $gb = [int]$env:GT5_INSTALL_RAMGB }

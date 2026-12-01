@@ -60,7 +60,8 @@ goto :eof
 #   GT5_INSTALL_LNKDIR=<dir>   where the desktop shortcut goes
 #   GT5_INSTALL_NOVS=1         act as if there were no Visual Studio (the compiler tools and their licence)
 #   GT5_INSTALL_NORTX=1        act as if there were no NVIDIA RTX card (no DLSS, no NVIDIA in the licence line)
-#   GT5_INSTALL_NOAVX2=1       act as if the processor had no AVX2 (the first page says the PC can't run the game)
+#   GT5_INSTALL_NOAVX2=1       act as if the processor had no AVX2 (the game code is built for AVX)
+#   GT5_INSTALL_NOSSE42=1      act as if the processor had no SSE4.2 (the first page says the PC can't run the game)
 #   GT5_INSTALL_RAMGB=<n>      act as if the PC had n GB of memory
 #   GT5_INSTALL_ACCEPTED=<ids> console: what was accepted, without the question ("none", or "dlss,msvc")
 #   GT5_INSTALL_NOGIT=1        act as if there were no Git (the portable MinGit in tools\git)
@@ -286,9 +287,12 @@ function Get-DestState([string]$d) {
     return $st
 }
 
-# Can this PC run the game at all? Asked before anything long. "" when it can, else a few plain words. The game is built
-# for processors with AVX2 (GT5\CMakeLists.txt: -mavx2 -mfma ...; one without stops at start), and the first build needs
-# memory. Test switches: GT5_INSTALL_NOAVX2=1, GT5_INSTALL_RAMGB=<n>.
+# Can this PC run the game at all? Asked before anything long. "" when it can, else a few plain words. The game code is
+# built for this PC's processor (GT5\scripts\build.cmd, GT5_CPU): any with SSE4.2 (Intel 2008, AMD 2011 and later), the
+# fastest with AVX2. One without AVX2 is not a stop and gets no line of its own (nothing to do about it): only the log
+# says it ($script:PcFacts). The first build needs memory. Test switches: GT5_INSTALL_NOAVX2=1 (as if the processor had
+# no AVX2: the game code built for AVX), GT5_INSTALL_NOSSE42=1 (as if it had no SSE4.2: the PC can't run the game),
+# GT5_INSTALL_RAMGB=<n>.
 function Get-PcProblem {
     if (-not ("Gt5Pc.Cpu" -as [type])) {
         try {
@@ -299,17 +303,26 @@ function Get-PcProblem {
 '@
         } catch { return "" }
     }
-    $avx2 = $true; $how = "unknown"
+    $avx2 = $true; $sse42 = $true; $how = "unknown"
     try {
-        # No AVX state in use at all: no AVX, so no AVX2 (the processors this stops: before 2013's, and AMD's before
-        # Excavator). Where this Windows knows the AVX entries (39 = AVX), AVX2 (40) is asked directly; an older
-        # Windows answers no to both, and then the processor is given the benefit of the doubt.
-        if (([Gt5Pc.Cpu]::GetEnabledXStateFeatures() -band 4) -eq 0) { $avx2 = $false; $how = "no AVX" }
+        # AVX state in use: AVX, so SSE4.2 too; where this Windows knows the AVX entries (39 = AVX), AVX2 (40) is asked
+        # directly. No AVX state: no AVX2, and SSE4.2 (38) is asked where Windows knows the entries 36-38 (SSSE3,
+        # SSE4.1, SSE4.2). An older Windows answers no to all of them, and the processor is given the benefit of the doubt.
+        if (([Gt5Pc.Cpu]::GetEnabledXStateFeatures() -band 4) -eq 0) {
+            $avx2 = $false; $how = "no AVX"
+            if ([Gt5Pc.Cpu]::IsProcessorFeaturePresent(36) -or [Gt5Pc.Cpu]::IsProcessorFeaturePresent(37) -or [Gt5Pc.Cpu]::IsProcessorFeaturePresent(38)) {
+                $sse42 = [Gt5Pc.Cpu]::IsProcessorFeaturePresent(38); $how = "no AVX, SSE4.2 $sse42"
+            }
+        }
         elseif ([Gt5Pc.Cpu]::IsProcessorFeaturePresent(39)) { $avx2 = [Gt5Pc.Cpu]::IsProcessorFeaturePresent(40); $how = "AVX2 $avx2" }
     } catch {}
-    if ($env:GT5_INSTALL_NOAVX2) { $avx2 = $false; $how = "GT5_INSTALL_NOAVX2" }
+    if ($env:GT5_INSTALL_NOAVX2) {
+        $avx2 = $false; $how = "GT5_INSTALL_NOAVX2"
+        if (-not $env:GT5_CPU) { $env:GT5_CPU = "avx" }
+    }
+    if ($env:GT5_INSTALL_NOSSE42) { $sse42 = $false; $how = "GT5_INSTALL_NOSSE42" }
     $script:PcFacts = "processor: $how"
-    if (-not $avx2) { return "This PC's processor is too old for the game." }
+    if (-not $sse42) { return "This PC's processor is too old for the game." }
     $gb = 0
     try { $kb = [uint64]0; if ([Gt5Pc.Cpu]::GetPhysicallyInstalledSystemMemory([ref]$kb)) { $gb = [int][math]::Round($kb / 1MB) } } catch {}
     if ($env:GT5_INSTALL_RAMGB) { $gb = [int]$env:GT5_INSTALL_RAMGB }
@@ -1257,7 +1270,7 @@ function Build-PickPage($pg) {
     $bdB = New-Btn $pg "Browse..." 502 $rd.Y 110
     $note = New-Ctl "Label" $pg 22 222 716 40; $note.ForeColor = $U.Dim
     $note.Text = "Takes about an hour the first time. Everything goes into the install folder. Nothing from your game is uploaded or shared."
-    # This PC can't run the game (no AVX2, too little memory): that line instead, and no Install. Asked once.
+    # This PC can't run the game (no SSE4.2, too little memory): that line instead, and no Install. Asked once.
     $U.PcProblem = Get-PcProblem
     Write-UiLog "PC: $script:PcFacts$(if ($U.PcProblem) { " -> $($U.PcProblem)" })"
     if ($U.PcProblem) { $note.Text = $U.PcProblem; $note.ForeColor = $U.Bad; $note.Font = $U.Bold }

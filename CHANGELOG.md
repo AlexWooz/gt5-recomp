@@ -9,6 +9,20 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 30 Nov 2026
 
+🏷️ Released as **v0.1.142**
+
+🧓 **Older processors: the game is built for processors without AVX2**
+- The game is compiled on your PC, and until now always for processors with AVX2 (Intel from 2013, AMD from 2015), so the installer turned older ones away. It is now built for the processor it is on: AVX2 as before, AVX with FMA (AMD FX-4300 / 6300 / 8300, A8 / A10 from 2012 to 2014), AVX (Intel Core 2nd and 3rd generation, AMD FX-4100 / 6100 / 8100) or SSE4.2 (Intel Core 1st generation, most Pentium, Celeron and Atom without AVX). Setup and every update pick the level; there is nothing to choose. Only processors without SSE4.2 are still turned away.
+- Below AVX2 the game is the same and gives the same results, more slowly: the four geometry jobs written in AVX2 run as translated PS3 code, and some floating-point steps take a longer way. `set GT5_CPU=avx` (or `avx2`, `avx-fma`, `sse42`) before `GT5\scripts\build.cmd gt5` builds for a chosen level; on Linux `GT5_CPU=avx bash setup.sh`.
+- The game now checks the processor before anything else runs. A copy built on another PC that has more than this one used to stop at once with no word; now it says so, and **Update now** in the launcher (or `Update.bat`) builds it again for this PC, also when it is already on the newest version. On Linux the message says to run `bash setup.sh`.
+- With AVX2 the game code is compiled with the same options as before.
+- Checked on this PC (which has AVX2): the AVX2 build and an SSE4.2 build each passed the picture check on Europe 1.00 (car screen and a race); on Europe 2.11 the install's own build picked AVX2 and the game ran at 60 fps; and the moved-copy case was played through by making the game believe the processor was older: it refused to start with the new message, the updater then built an AVX copy, and that copy started. Not tried on a real processor without AVX2, and the Linux build was not built: if you have one, [tell us how it runs](https://github.com/MormonFTP-hub/gt5-recomp/issues/new?template=1-tried-it.yml).
+
+🧩 **The last PS3 helper-processor routines that could fall back to the interpreter are converted code**
+- The game's programs for the PS3's helper processors (SPU) are converted to PC code on your PC. The converter read only part of some jump tables, so a few routines reached through them were not converted and would have run in the slow interpreter when the game got to them. It now reads the whole table. Five programs gain routines: one on Europe 1.00, two on Europe 2.11, two on Asia 2.01.
+- **This update converts the game's code again and compiles the whole game once, on every PC: it takes about as long as the first install.** There is nothing to do but let the update finish.
+- Checked: a build with the interpreter taken out entirely raced on Europe 1.00 and on Europe 2.11 with the GT5 Master Mod (16 cars at Rome) with nothing missing, and the game's own cross-check of the new jumps ran through those races without a mismatch; 200,000 random test programs gave the same results before and after. The released game keeps the interpreter as a fallback. Not run on US or Asian discs.
+
 🏷️ Released as **v0.1.141**
 
 🌐 **LAN play: race other PCs on your network** (update 2.11 with the GT5 Master Mod)

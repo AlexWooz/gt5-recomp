@@ -140,18 +140,59 @@ target_include_directories(gt5 PRIVATE
 )
 target_compile_options(gt5 PRIVATE -fno-strict-aliasing -fwrapv -Wno-everything)
 
+# The processor the game code is built for, as in the Windows build (GT5/CMakeLists.txt, GT5_CPU): setup.sh
+# picks it from /proc/cpuinfo. avx2 (the default): the flags as always; avx-fma: AMD FX Piledriver /
+# Steamroller; avx: Intel Sandy / Ivy Bridge, AMD FX Bulldozer; sse42: no AVX (Pentium, Celeron, Atom, 1st
+# generation Core). Same game code and results at every level; a lower level runs slower.
+set(GT5_CPU "avx2" CACHE STRING "Processor level of the game code: avx2 (default), avx-fma, avx, sse42")
+set_property(CACHE GT5_CPU PROPERTY STRINGS avx2 avx-fma avx sse42)
+set(GT5_CPU_LEVELS_ALL sse42 avx avx-fma avx2)   # in order; the guard gets the index
+# Below avx-fma there is no FMA instruction, so the game code's fma() / fmaf() (the PPU's fmadd family, the SPU's
+# double fma, vmx_fmaf, native_fma.h) are the C library's, whose software path gives +0 where the instruction gives
+# -0 and goes its own way under DAZ / FTZ. src/gt5_fma_fix.h, force-included at those two levels only (the generated
+# files can't change), gives them the instruction's results; avx2 and avx-fma never see it.
+set(GT5_FMA_FIX "-include${GT5_DIR}/src/gt5_fma_fix.h")
+if(GT5_CPU STREQUAL "avx2")
+    set(GT5_CPU_SPU_FLAGS "-mavx2;-mfma")
+    set(GT5_CPU_PPU_FLAGS "-mavx2;-mfma;-mbmi;-mbmi2;-mmovbe;-mlzcnt;-mpopcnt")
+elseif(GT5_CPU STREQUAL "avx-fma")
+    set(GT5_CPU_SPU_FLAGS "-mavx;-mfma;-mpopcnt")
+    set(GT5_CPU_PPU_FLAGS "-mavx;-mfma;-mpopcnt")
+elseif(GT5_CPU STREQUAL "avx")
+    set(GT5_CPU_SPU_FLAGS "-mavx;-mpopcnt;${GT5_FMA_FIX}")
+    set(GT5_CPU_PPU_FLAGS "-mavx;-mpopcnt;${GT5_FMA_FIX}")
+elseif(GT5_CPU STREQUAL "sse42")
+    set(GT5_CPU_SPU_FLAGS "-msse4.2;-mpopcnt;${GT5_FMA_FIX}")
+    set(GT5_CPU_PPU_FLAGS "-msse4.2;-mpopcnt;${GT5_FMA_FIX}")
+else()
+    message(FATAL_ERROR "GT5_CPU=${GT5_CPU}: it is avx2, avx-fma, avx or sse42.")
+endif()
+message(STATUS "Processor level: ${GT5_CPU}")
+# The SPU interpreter (the runtime's one file with guest fused multiply-adds: spu__dfmx) gets the same fix.
+if(GT5_CPU STREQUAL "avx" OR GT5_CPU STREQUAL "sse42")
+    set_property(SOURCE "${PS3RECOMP_DIR}/runtime/spu/spu_interp.c" TARGET_DIRECTORY ps3recomp_runtime
+                 APPEND PROPERTY COMPILE_OPTIONS "${GT5_FMA_FIX}")
+endif()
+# The start-up check that this processor (and its system) has what the level needs: src/gt5_cpuguard.c, a plain
+# message and exit code 22 instead of an "illegal instruction" crash. It runs before every constructor of the game
+# code (a .CRT$XIY initializer on Windows, constructor priority 101 on Linux), so it is built with the target's own
+# flags -- the baseline, never the level's; only the level's number reaches it (sse42 0, avx 1, avx-fma 2, avx2 3).
+list(FIND GT5_CPU_LEVELS_ALL "${GT5_CPU}" GT5_CPU_LEVEL_N)
+target_sources(gt5 PRIVATE "${GT5_DIR}/src/gt5_cpuguard.c")
+set_source_files_properties("${GT5_DIR}/src/gt5_cpuguard.c" PROPERTIES COMPILE_DEFINITIONS "GT5_CPU_LEVEL=${GT5_CPU_LEVEL_N}")
+
 # The same code generation as the Windows build, so both run the game the same way: the lifted PPU
 # code at -O2 with the instructions every AVX2 CPU has (MOVBE folds the byte swap of each big-endian
 # guest access into the access), SPU code with AVX2/FMA and the PS3's round-toward-zero floats. No
 # FMA contraction anywhere: floating-point results match the Windows build's. -mfma lets ppu_vmx.h
 # do vmaddfp/vnmsubfp four lanes at once with the same results (contraction stays off).
 set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
-    COMPILE_OPTIONS "-O2;-w;-mavx2;-mfma;-mbmi;-mbmi2;-mmovbe;-mlzcnt;-mpopcnt;-ffp-contract=off")
+    COMPILE_OPTIONS "-O2;-w;${GT5_CPU_PPU_FLAGS};-ffp-contract=off")
 if(SPU_SOURCES)
     set_source_files_properties(${SPU_SOURCES} PROPERTIES
         INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu"
         COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT
-        COMPILE_OPTIONS "-O2;-w;-mavx2;-mfma;-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1")
+        COMPILE_OPTIONS "-O2;-w;${GT5_CPU_SPU_FLAGS};-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1")
 endif()
 # GT5's sound job: its numbers are samples, and it needs every bit of speed to keep up. jD58063CD is
 # the disc's; game update 2.17 replaces it with jCB9BD024 (spu_jobs_from_eboot.py, UPDATED).
@@ -159,7 +200,7 @@ foreach(_sound_job jD58063CD jCB9BD024)
     foreach(_f spu_recomp.c spu_anyaddr.c)
         if(EXISTS "${SPU_DIR}/jobs/${_sound_job}/${_f}")
             set_source_files_properties("${SPU_DIR}/jobs/${_sound_job}/${_f}" PROPERTIES
-                COMPILE_OPTIONS "-O2;-w;-mavx2;-mfma;-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1;-DSPU_X86_FAST_FLOAT=1")
+                COMPILE_OPTIONS "-O2;-w;${GT5_CPU_SPU_FLAGS};-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1;-DSPU_X86_FAST_FLOAT=1")
         endif()
     endforeach()
 endforeach()
@@ -170,7 +211,7 @@ foreach(_eq_job jEB79FDFC jE3FDDA10)
     foreach(_f spu_recomp.c spu_anyaddr.c)
         if(EXISTS "${SPU_DIR}/jobs/${_eq_job}/${_f}")
             set_source_files_properties("${SPU_DIR}/jobs/${_eq_job}/${_f}" PROPERTIES
-                COMPILE_OPTIONS "-O2;-w;-mavx2;-mfma;-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1;-DSPU_X86_FAST_DOUBLE=1")
+                COMPILE_OPTIONS "-O2;-w;${GT5_CPU_SPU_FLAGS};-ffp-contract=off;-DSPU_X86_RZ_ALWAYS=1;-DSPU_X86_FAST_DOUBLE=1")
         endif()
     endforeach()
 endforeach()
