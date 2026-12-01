@@ -119,6 +119,18 @@ const Known kKnown[] = {
         { B_TRIANGLE, 309, 228, 55, 57, 315, 234, 43, 45 }, { B_SQUARE, 268, 270, 55, 57, 274, 276, 43, 45 },
         { B_CIRCLE, 350, 270, 55, 57, 356, 276, 43, 45 }, { B_CROSS, 309, 311, 55, 57, 315, 317, 43, 45 },
         { B_SELECT, 138, 437, 49, 35 }, { B_START, 273, 435, 55, 39 } } },
+    // Photo Mode (replays) and Photo Travel (#69, 30 Nov 2026): their help bars and the camera screen draw
+    // pictures of their own, 56 texels tall DXT5, one button each (GT5_GLYPH_LOG in Photo Travel, Kyoto - Gion;
+    // each checked on screen with Xbox symbols). The SELECT picture carries its printed "SELECT", which goes
+    // with it. "R1 + R" is one picture: only the R1 on its left changes. The sticks, the d-pad and the SIXAXIS
+    // picture keep the game's, as on the controller picture above.
+    { 0x7C3D5029D0327771ull, 48, 56, "Photo Mode Cross", { { B_CROSS } } },
+    { 0x3358915F8E8912F5ull, 48, 56, "Photo Mode Circle", { { B_CIRCLE } } },
+    { 0x83D61FA568AFE9BAull, 48, 56, "Photo Mode Triangle", { { B_TRIANGLE } } },
+    { 0x542F4D02F93E2634ull, 48, 56, "Photo Mode Square", { { B_SQUARE } } },
+    { 0x37068EC2F6750268ull, 68, 56, "Photo Mode SELECT", { { B_SELECT } } },
+    { 0xF2A62F662393817Cull, 68, 56, "Photo Mode L1", { { B_L1 } } },
+    { 0x28F845F2D9AA3036ull, 144, 56, "Photo Mode R1 + R", { { B_R1, 0, 0, 66, 56 } } },
 };
 
 struct Art {

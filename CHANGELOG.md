@@ -9,6 +9,12 @@ release on the tested rig in [STATUS.md](STATUS.md) unless a day says otherwise.
 
 ## 30 Nov 2026
 
+🏷️ Released as **v0.1.144**
+
+🎮 **Xbox button symbols in Photo Mode and Photo Travel** (thanks daijingwen477, [#69](https://github.com/MormonFTP-hub/gt5-recomp/issues/69))
+- With the Xbox button symbols on, Photo Mode's help bar (from a replay), Photo Travel's and the camera screen's buttons still showed PlayStation symbols: they are pictures of their own that the swap didn't know. They now show A, B, X, Y, LB, RB and View like the rest of the menus. The sticks, the d-pad and the motion-control picture keep the game's own, as on the controller picture in the settings. The keyboard symbols use the same pictures.
+- Checked on Europe 1.00 in Photo Travel (Kyoto - Gion) with the Xbox symbols: the location map, the walking view and the camera screen. A replay's Photo Mode shows the same pictures in the screenshot from #69 but was not opened here, and neither were the keyboard symbols. Other releases get it where their pictures are the same; not checked on 2.xx, US or Asian discs.
+
 🏷️ Released as **v0.1.143**
 
 🔁 **An update that was stopped half-way finishes on the next try**
